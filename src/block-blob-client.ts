@@ -1,5 +1,6 @@
 import { StorageTransport, storageRequestError } from './internal/storage-request'
 import type { StorageClientOptions, StorageCredential } from './internal/storage-request'
+import { rejectStorageUrlDotSegments } from './internal/storage-url'
 
 export interface BlobGetPropertiesResponse {
   etag?: string
@@ -30,6 +31,8 @@ export class BlockBlobClient {
   private readonly transport: StorageTransport
 
   public constructor(url: string, credential?: StorageCredential, options?: StorageClientOptions) {
+    // The URL parser would resolve dot segments to a blob outside this container.
+    rejectStorageUrlDotSegments(url)
     this.url = url
     this.transport = new StorageTransport(credential, options)
   }

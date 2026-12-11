@@ -1,5 +1,6 @@
 import { AzureClient } from './client'
 import type { AzureRequestInit, AzureRequestOverrides } from './client'
+import { AzureFetchError } from './errors'
 import {
   jsonProperty,
   readBoolean,
@@ -269,7 +270,20 @@ export class KeyVaultSecretClient {
       })
     }
 
-    return response.status === 204 ? undefined : await response.json()
+    if (response.status === 204) {
+      return undefined
+    }
+
+    // Body failures such as cancellation or a reset connection must reach the caller.
+    const text = await response.text()
+    try {
+      return JSON.parse(text)
+    } catch {
+      // The parser error can quote the body, which may contain a secret value.
+      throw new AzureFetchError(
+        `${method} ${url.toString()} returned a response that is not valid JSON`,
+      )
+    }
   }
 }
 

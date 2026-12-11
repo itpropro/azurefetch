@@ -36,7 +36,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-          ref: ${{ env.RELEASE_TAG }}
+          # A bare name would check out a branch that shares the tag's name.
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -60,7 +61,8 @@ jobs:
           fi
 
           git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
-          release_commit="$(git rev-parse "$RELEASE_TAG^{commit}")"
+          release_commit="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          test "$release_commit" = "$(git rev-parse HEAD)"
           git merge-base --is-ancestor "$release_commit" refs/remotes/origin/main
 
           package_version="$(node -p "require('./package.json').version")"

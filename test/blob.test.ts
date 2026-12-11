@@ -3,7 +3,8 @@ import { createHmac } from 'node:crypto'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { BlobServiceClient } from '../src/blob-service-client'
-import type { ContainerClient } from '../src/container-client'
+import { BlockBlobClient } from '../src/block-blob-client'
+import { ContainerClient } from '../src/container-client'
 import { StorageSharedKeyCredential } from '../src/storage-shared-key-credential'
 import { collect, createFetchMock, getBodyString, textResponse } from './helpers'
 
@@ -271,6 +272,27 @@ describe('ContainerClient.getBlockBlobClient', () => {
     const container = new BlobServiceClient(accountUrl).getContainerClient('container')
 
     expect(container.getBlockBlobClient('dir/.config/file.json').url).toBe(
+      `${accountUrl}/container/dir/.config/file.json`,
+    )
+  })
+})
+
+describe('supplied blob and container URLs', () => {
+  test.each([
+    `${accountUrl}/container/../other/victim`,
+    `${accountUrl}/container/dir/%2e%2E/../other/victim`,
+  ])('BlockBlobClient rejects the dot segments of %s before sending anything', (url) => {
+    expect(() => new BlockBlobClient(url)).toThrow('cannot contain dot segments')
+  })
+
+  test('ContainerClient rejects dot segments before sending anything', () => {
+    expect(() => new ContainerClient(`${accountUrl}/container/../other`)).toThrow(
+      'cannot contain dot segments',
+    )
+  })
+
+  test('keeps dots inside segments of a supplied blob URL', () => {
+    expect(new BlockBlobClient(`${accountUrl}/container/dir/.config/file.json`).url).toBe(
       `${accountUrl}/container/dir/.config/file.json`,
     )
   })

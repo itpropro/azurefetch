@@ -4,7 +4,7 @@ import { listNames } from './internal/blob-listing'
 import type { ListOptions } from './internal/paging'
 import { StorageTransport, storageRequestError } from './internal/storage-request'
 import type { StorageClientOptions, StorageCredential } from './internal/storage-request'
-import { appendUrlPath } from './internal/storage-url'
+import { appendUrlPath, rejectStorageUrlDotSegments } from './internal/storage-url'
 
 export interface BlobItem {
   name: string
@@ -28,6 +28,8 @@ export class ContainerClient {
   private readonly transport: StorageTransport
 
   public constructor(url: string, credential?: StorageCredential, options?: StorageClientOptions) {
+    // The URL parser would resolve dot segments to another container.
+    rejectStorageUrlDotSegments(url)
     this.url = url
     this.credential = credential
     this.options = options
