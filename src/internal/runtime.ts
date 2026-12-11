@@ -41,8 +41,11 @@ export function isWindows(): boolean {
   return runtime.process?.platform === 'win32'
 }
 
+/** A missing program is ENOENT without a shell; `cmd.exe /c` exits with 9009 instead. */
 export function isCommandUnavailable(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
+  return (
+    error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 9009)
+  )
 }
 
 export async function executeCommand(

@@ -216,6 +216,16 @@ describe('KeyVaultSecretClient', () => {
     })
   })
 
+  test('does not quote a secret from a malformed success body in the error', async () => {
+    const fetcher = createFetchMock([() => textResponse('x{"value":"secret-value"}')])
+
+    const request = createClient(fetcher).getSecret('app-secret')
+
+    const failure: unknown = await request.catch((error: unknown) => error)
+    expect(failure).toMatchObject({ name: 'AzureFetchError' })
+    expect(String(failure)).not.toContain('secret-value')
+  })
+
   test('iterates secrets across relative continuation links', async () => {
     const fetcher = createFetchMock([
       (url) => {
