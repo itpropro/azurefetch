@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.1](https://github.com/itpropro/azurefetch/compare/v0.7.0...v0.7.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **azurefetch:** harden blob URLs, Key Vault parsing and release checkout ([4ffb66c](https://github.com/itpropro/azurefetch/commit/4ffb66c46c8ac37bf30e02d61e79ddb19cc02efe))
+* **azurefetch:** harden storage URLs, Key Vault, PowerShell and release ([#81](https://github.com/itpropro/azurefetch/issues/81)) ([8f8f156](https://github.com/itpropro/azurefetch/commit/8f8f1569c49045fa4caa543fac0fc97e227cded5))
+* **azurefetch:** stop Azure PowerShell lookup in the working directory ([ea56a70](https://github.com/itpropro/azurefetch/commit/ea56a70e412d0652c822cb597a847020bf82cb03))
+
 ## [0.7.0](https://github.com/itpropro/azurefetch/compare/v0.6.2...v0.7.0) (2026-11-18)
 
 
