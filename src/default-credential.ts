@@ -432,6 +432,22 @@ async function getAzurePowerShellToken(
   }
 }
 
+/** Encodes a script for `-EncodedCommand`, which takes Base64 of its UTF-16LE text. */
+function encodePowerShellCommand(script: string): string {
+  let bytes = ''
+  for (const character of script) {
+    const point = character.codePointAt(0) ?? 0
+    const units =
+      point > 0xff_ff
+        ? [0xd8_00 + ((point - 0x1_00_00) >> 10), 0xdc_00 + ((point - 0x1_00_00) & 0x3_ff)]
+        : [point]
+    for (const unit of units) {
+      bytes += String.fromCodePoint(unit & 0xff, unit >> 8)
+    }
+  }
+  return btoa(bytes)
+}
+
 /** Runs the script with the first PowerShell executable that exists. */
 async function runPowerShell(
   [command = 'pwsh', ...fallbacks]: string[],
@@ -439,10 +455,18 @@ async function runPowerShell(
   signal?: AbortSignal,
 ): Promise<string> {
   try {
+    // On Windows a bare name without a shell is looked up in the working directory first,
+    // so it goes through cmd.exe like `az`. Base64 needs no quoting there.
     return await executeCommand(
       command,
-      ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', script],
-      { signal },
+      [
+        '-NoProfile',
+        '-NoLogo',
+        '-NonInteractive',
+        '-EncodedCommand',
+        encodePowerShellCommand(script),
+      ],
+      { signal, shell: isWindows() },
     )
   } catch (error) {
     if (fallbacks.length > 0 && isCommandUnavailable(error)) {

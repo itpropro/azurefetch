@@ -68,6 +68,17 @@ async function installCommands(
   }
 }
 
+// The script must arrive as Base64, which cmd.exe can't misread.
+const encodedPowerShellCall =
+  /^\S+ -NoProfile -NoLogo -NonInteractive -EncodedCommand ([\d+/A-Za-z]+={0,2})$/u
+
+/** Decodes the script of a logged PowerShell call. */
+function powerShellScript(call: string | undefined): string {
+  const encoded = encodedPowerShellCall.exec(call ?? '')?.[1]
+  expect(encoded).toBeDefined()
+  return Buffer.from(encoded ?? '', 'base64').toString('utf16le')
+}
+
 function useServicePrincipalEnvironment(): void {
   vi.stubEnv('AZURE_TENANT_ID', 'tenant')
   vi.stubEnv('AZURE_CLIENT_ID', 'client')
@@ -300,7 +311,7 @@ describe('DefaultAzureCredential', () => {
     expect(cliCall).toBe(
       'az account get-access-token --output json --scope https://resource/.default --tenant contoso.onmicrosoft.com',
     )
-    expect(powerShellCall).toContain(
+    expect(powerShellScript(powerShellCall)).toContain(
       "Get-AzAccessToken -ResourceUrl 'https://resource' -TenantId 'contoso.onmicrosoft.com'",
     )
   })
@@ -806,7 +817,9 @@ describe('getDeveloperAzureCredentialToken', () => {
     expect(token.token).toBe('ps-token')
     const [cliCall, powerShellCall] = await calls()
     expect(cliCall).toMatch(azureCliCall)
-    expect(powerShellCall).toContain("Get-AzAccessToken -ResourceUrl 'https://resource'")
+    expect(powerShellScript(powerShellCall)).toContain(
+      "Get-AzAccessToken -ResourceUrl 'https://resource'",
+    )
   })
 
   test('does not try Azure PowerShell after malformed Azure CLI output', async () => {
