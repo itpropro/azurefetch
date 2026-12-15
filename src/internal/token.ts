@@ -1,9 +1,9 @@
 import type { AbortSignalLike, AccessToken, GetTokenOptions } from '../types'
 import { challengeClaims } from './token-options'
+import { abortReason, waitForToken } from './token-wait'
 
 const refreshSkewMs = 300_000
 const failedRefreshCooldownMs = 30_000
-const aborted = Symbol('aborted')
 
 interface TokenEntry {
   cached?: AccessToken
@@ -23,10 +23,6 @@ interface TokenResult {
 
 type LoadToken = (signal: AbortSignal, claims?: string) => Promise<AccessToken>
 
-function abortReason(signal: AbortSignalLike): unknown {
-  return signal.reason ?? new DOMException('This operation was aborted', 'AbortError')
-}
-
 /** One token request that callers join; it is cancelled once every waiting caller has aborted. */
 class Acquisition {
   readonly #controller = new AbortController()
@@ -44,26 +40,12 @@ class Acquisition {
 
   public async join(signal: AbortSignalLike | undefined): Promise<TokenResult> {
     this.#waiters += 1
-    if (signal === undefined) {
-      return await this.#promise
-    }
-
-    const abort = listenForAbort(signal, () => {
+    return await waitForToken(this.#promise, signal, () => {
       this.#waiters -= 1
       if (this.#waiters === 0) {
         this.#controller.abort()
       }
     })
-    try {
-      const result = await Promise.race([this.#promise, abort.promise])
-      if (result === aborted) {
-        throw abortReason(signal)
-      }
-
-      return result
-    } finally {
-      abort.remove()
-    }
   }
 
   async #run(load: (signal: AbortSignal) => Promise<TokenResult>): Promise<TokenResult> {
@@ -167,32 +149,6 @@ function acquire(
     }
     return { token, fromCache: false }
   })
-}
-
-function listenForAbort(
-  signal: AbortSignalLike,
-  onAbort: () => void,
-): { promise: Promise<typeof aborted>; remove: () => void } {
-  let listener: (() => void) | undefined
-  const promise = new Promise<typeof aborted>((resolve) => {
-    listener = () => {
-      onAbort()
-      resolve(aborted)
-    }
-    signal.addEventListener('abort', listener)
-    if (signal.aborted) {
-      listener()
-    }
-  })
-
-  return {
-    promise,
-    remove: () => {
-      if (listener !== undefined) {
-        signal.removeEventListener('abort', listener)
-      }
-    },
-  }
 }
 
 function isUsable(token: AccessToken, retryAfterTimestamp: number): boolean {

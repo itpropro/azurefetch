@@ -322,7 +322,12 @@ Supply one `clientSecret`, `clientAssertion` (a string or async callback), or
 `clientCertificate` with a PEM private key, a hexadecimal `thumbprintSha256`
 and an optional PEM chain in `x5c`. Use a tenant-specific HTTPS authority.
 A request can select another tenant on the same origin. The application caches
-tokens in memory. A claims challenge or `skipCache: true` requests a fresh token.
+tokens in memory. A nonempty `claims` challenge or `skipCache: true` requests a
+fresh token. Use `claimsFromClient` for stable application claims. They get a
+separate cache entry and take precedence over matching challenge fields.
+
+Cancelling a service request stops its wait for an application token. The token
+request can still finish and populate the cache for other callers.
 
 The wrapper covers bearer tokens for applications. It returns `accessToken`,
 `expiresOn`, `fromCache` and the other application result fields. It uses

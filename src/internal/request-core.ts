@@ -1,5 +1,6 @@
 import type { AuthenticationResult } from '../confidential-client-application'
 import type { AccessToken, GetTokenOptions, TokenCredential } from '../types'
+import { waitForToken } from './token-wait'
 
 export const storageOAuthScope = 'https://storage.azure.com/.default'
 export const keyVaultOAuthScope = 'https://vault.azure.net/.default'
@@ -56,7 +57,10 @@ export async function getAuthorizationHeader(
 
   const scopes = resolveRequiredScopes(scope)
   if (!('getToken' in credential)) {
-    const result = await credential.acquireTokenByClientCredential({ scopes })
+    const result = await waitForToken(
+      credential.acquireTokenByClientCredential({ scopes }),
+      abortSignal,
+    )
     abortSignal?.throwIfAborted()
     if (result === null || result.accessToken === '') {
       throw new Error('Unable to resolve an application token')

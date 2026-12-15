@@ -7,7 +7,12 @@ import {
 import { resolveRequiredScopes } from './internal/request-core'
 import { getCachedToken } from './internal/token'
 import type { TokenCache } from './internal/token'
-import { requireTenantId, tokenRequestClaims } from './internal/token-options'
+import {
+  mergeClaims,
+  parseClaims,
+  requireTenantId,
+  tokenRequestClaims,
+} from './internal/token-options'
 import { sanitizeAuthorityHost } from './internal/url'
 
 type ClientAssertion =
@@ -63,7 +68,7 @@ export interface IConfidentialClientApplication {
   ) => Promise<AuthenticationResult | null>
 }
 
-const genericTenant = /^(?:common|organizations|consumers)$/iu
+const genericTenant = /^(?:common|organizations|consumers)$/u
 const oidcScopes = new Set(['openid', 'profile', 'offline_access'])
 
 export class ConfidentialClientApplication implements IConfidentialClientApplication {
@@ -111,37 +116,44 @@ export class ConfidentialClientApplication implements IConfidentialClientApplica
     ) {
       throw new TypeError('A tenant override must use the configured authority origin')
     }
-    const tenantId = requireTenantId(authority.pathname.slice(1))
-    if (genericTenant.test(tenantId)) {
-      throw new TypeError('Client credentials require a tenant-specific authority')
+    const tenant = authority.pathname.slice(1).toLowerCase()
+    if (tenant === '' || tenant.includes('/') || genericTenant.test(tenant)) {
+      throw new TypeError(
+        'Client credentials require an authority ending in a single tenant ID or domain',
+      )
     }
+    const tenantId = requireTenantId(tenant)
     if (request.authenticationScheme !== undefined && request.authenticationScheme !== 'Bearer') {
       throw new TypeError('Client credentials support Bearer tokens only')
     }
-    if (request.claims !== undefined && request.claimsFromClient !== undefined) {
-      throw new TypeError('Specify either claims or claimsFromClient')
-    }
-
+    const challenge = parseClaims(request.claims)
+    const clientClaims = parseClaims(request.claimsFromClient)
     const scopes = resolveRequiredScopes(
       (request.scopes ?? []).filter((scope) => !oidcScopes.has(scope)),
     )
     const correlationId = request.correlationId ?? crypto.randomUUID()
     const { clientId, clientCapabilities } = this.#auth
-    const key = JSON.stringify([tenantId, scopes, request.claimsFromClient, request.fmiPath])
+    const baseKey = JSON.stringify([tenantId, scopes])
+    const fmiPath = request.fmiPath === '' ? undefined : request.fmiPath
+    const clientKey = clientClaims === undefined ? undefined : request.claimsFromClient
+    const key =
+      clientKey === undefined && fmiPath === undefined
+        ? baseKey
+        : JSON.stringify([baseKey, clientKey, fmiPath])
     // A one-off assertion must not populate or reuse the configured credential's cache.
     const cache: TokenCache = request.clientAssertion === undefined ? this.#tokens : new Map()
     const { token, fromCache } = await getCachedToken(
       cache,
       key,
-      request,
-      async (signal, claims) => {
+      { skipCache: request.skipCache === true || challenge !== undefined },
+      async (signal) => {
         const url = tokenEndpoint(tenantId, authority.origin)
         const form: Record<string, string> = {
           client_id: clientId,
           grant_type: 'client_credentials',
         }
-        if (request.fmiPath !== undefined) {
-          form['fmi_path'] = request.fmiPath
+        if (fmiPath !== undefined) {
+          form['fmi_path'] = fmiPath
         }
         if (request.clientAssertion === undefined && this.#auth.clientSecret !== undefined) {
           form['client_secret'] = this.#auth.clientSecret
@@ -149,16 +161,26 @@ export class ConfidentialClientApplication implements IConfidentialClientApplica
           form['client_assertion_type'] = jwtBearerAssertionType
           form['client_assertion'] = await this.#assertion(url, request)
         }
+        const claims =
+          challenge !== undefined && clientClaims !== undefined
+            ? mergeClaims(challenge, clientClaims)
+            : (challenge ?? clientClaims)
         const payload = await postTokenForm(
           url,
           form,
           scopes,
           { retryOptions: this.#disableRetries ? { maxRetries: 0 } : undefined },
           signal,
-          tokenRequestClaims(claims ?? request.claimsFromClient, clientCapabilities),
+          tokenRequestClaims(claims, clientCapabilities),
           correlationId,
         )
-        return normalizeToken(payload)
+        const result = normalizeToken(payload)
+        // MSAL removes the plain token for this scope on a successful scoped acquisition.
+        // Leave an in-flight request attached to its own callers.
+        if (key !== baseKey && cache.get(baseKey)?.callers === 0) {
+          cache.delete(baseKey)
+        }
+        return result
       },
     )
 
