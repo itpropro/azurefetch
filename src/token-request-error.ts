@@ -5,10 +5,18 @@ export class TokenRequestError extends AzureFetchError {
   public override name = 'TokenRequestError'
   public readonly status: number | undefined
   public readonly errorCode: string | undefined
+  public readonly claims?: string
 
-  public constructor(message: string, status?: number, errorCode?: string, cause?: unknown) {
+  public constructor(
+    message: string,
+    status?: number,
+    errorCode?: string,
+    cause?: unknown,
+    claims?: string,
+  ) {
     super(message, cause)
     this.status = status
     this.errorCode = errorCode
+    this.claims = claims
   }
 }

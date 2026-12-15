@@ -1,5 +1,5 @@
 import type { AbortSignalLike, AccessToken, GetTokenOptions } from '../types'
-import { challengeClaims } from './token-options'
+import { challengeClaims } from './claims'
 import { abortReason, waitForToken } from './token-wait'
 
 const refreshSkewMs = 300_000
@@ -158,7 +158,7 @@ function isUsable(token: AccessToken, retryAfterTimestamp: number): boolean {
   )
 }
 
-function isDueForRefresh(token: AccessToken, now: number): boolean {
+export function isDueForRefresh(token: AccessToken, now: number): boolean {
   return (
     now >= (token.refreshAfterTimestamp ?? Number.POSITIVE_INFINITY) ||
     now >= token.expiresOnTimestamp - refreshSkewMs

@@ -11,6 +11,7 @@ const examples = [
   'AppConfigurationClient',
   'ConfidentialClientApplication',
   'DefaultAzureCredential',
+  'PublicClientApplication, AzureClient',
 ]
 const entry = /bundle-size\.ts$/u
 
@@ -19,6 +20,8 @@ function bytes(files: { code: string }[]): number {
 }
 
 async function measure(names: string): Promise<string> {
+  const spa = names.includes('PublicClientApplication')
+  const source = spa ? 'azurefetch/browser' : 'azurefetch'
   const { outputs, metafile } = await build({
     entrypoints: [import.meta.path],
     target: 'browser',
@@ -30,7 +33,7 @@ async function measure(names: string): Promise<string> {
         name: 'consumer',
         setup(builder) {
           builder.onLoad({ filter: entry }, () => ({
-            contents: `export { ${names} } from 'azurefetch'`,
+            contents: `export { ${names} } from '${source}'`,
             loader: 'js',
           }))
         },
@@ -55,6 +58,20 @@ async function measure(names: string): Promise<string> {
   const files = await Promise.all(
     outputs.map(async (file) => ({ path: file.path, code: await file.text() })),
   )
+  for (const { code } of files) {
+    if (
+      spa &&
+      (code.includes('AZURE_CLIENT_SECRET') ||
+        code.includes('Get-AzAccessToken') ||
+        code.includes('169.254.169.254') ||
+        code.includes('client_credentials'))
+    ) {
+      throw new Error('Server credentials in the SPA entry')
+    }
+    if (!spa && (code.includes('code_verifier') || code.includes('sessionStorage'))) {
+      throw new Error('Browser authentication in the root entry')
+    }
+  }
   const startup = files.filter((file) => initial.has(file.path))
   if (
     startup.length === 0 ||

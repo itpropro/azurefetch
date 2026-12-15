@@ -1,3 +1,4 @@
+import { tokenRequestClaims } from './internal/claims'
 import { createClientAssertion, loadClientCertificate } from './internal/client-certificate'
 import { credentialSource } from './internal/credential-source'
 import type { ConfiguredCredential, CredentialSource } from './internal/credential-source'
@@ -26,7 +27,6 @@ import {
   requireTenantId,
   resolveTenant,
   selectTenant,
-  tokenRequestClaims,
 } from './internal/token-options'
 import { getManagedIdentityToken } from './managed-identity'
 import { getServicePrincipalToken } from './service-principal'

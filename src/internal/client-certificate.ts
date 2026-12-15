@@ -1,5 +1,5 @@
 import { decryptPrivateKey } from './runtime'
-import { decodeBase64ToBytes, encodeBytesToBase64, encodeUtf8 } from './storage-encoding'
+import { decodeBase64ToBytes, encodeBase64Url, encodeUtf8 } from './storage-encoding'
 
 export interface ClientCertificate {
   /** Base64url SHA-256 digest of the first certificate's DER bytes. */
@@ -26,7 +26,6 @@ interface PemBlock {
 const pemBlocks = /-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----/gu
 const sha256Hex = /^[a-f\d]{64}$/iu
 const whitespace = /\s/gu
-const base64Padding = /=+$/u
 // PrivateKeyInfo version 0 and the rsaEncryption algorithm, which precede a PKCS#1 key in PKCS#8.
 const rsaPrivateKeyInfoPrefix = [
   0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
@@ -158,11 +157,4 @@ function encodeDer(tag: number, content: Uint8Array | number[]): Uint8Array<Arra
 
 function encodeJson(value: unknown): string {
   return encodeBase64Url(encodeUtf8(JSON.stringify(value)))
-}
-
-function encodeBase64Url(bytes: ArrayBuffer | ArrayBufferView): string {
-  return encodeBytesToBase64(bytes)
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(base64Padding, '')
 }

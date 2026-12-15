@@ -239,3 +239,118 @@ describe('AzureClient', () => {
     expect(response.status).toBe(204)
   })
 })
+
+describe('AzureClient claims challenges', () => {
+  const url = 'https://management.azure.com/resources'
+  const scope = 'https://management.azure.com/user_impersonation'
+  const claims = '{"access_token":{"acrs":{"value":"MFA: 🔒"}}}'
+  const encoded = Buffer.from(claims).toString('base64')
+  const challenge = `Bearer error="insufficient_claims", claims="${encoded}"`
+
+  function unauthorized(header = challenge): Response {
+    return new Response('denied', { status: 401, headers: { 'WWW-Authenticate': header } })
+  }
+
+  test('answers one Bearer challenge with the requested scopes and replays the body once', async () => {
+    const first = unauthorized(
+      `Basic realm="one,two", BeAreR claims="${Buffer.from(claims).toString('base64url')}", ERROR="insufficient_claims"`,
+    )
+    const second = unauthorized()
+    const seen: [string | null, string][] = []
+    const fetch = createFetchMock(
+      [first, second].map((response) => (_url, init) => {
+        seen.push([new Headers(init.headers).get('authorization'), getBodyString(init.body)])
+        return response
+      }),
+    )
+    const getToken = vi.fn<TokenCredential['getToken']>().mockResolvedValue({
+      token: 'fresh',
+      expiresOnTimestamp: 0,
+    })
+    const credential = { getAuthorizationHeader: async () => 'Bearer cached', getToken }
+    const client = new AzureClient({ credential, fetch })
+    const response = await client.fetch(url, { method: 'POST', body: 'query', azure: { scope } })
+
+    expect(getToken).toHaveBeenCalledExactlyOnceWith([scope], expect.objectContaining({ claims }))
+    expect(seen).toStrictEqual([
+      ['Bearer cached', 'query'],
+      ['Bearer fresh', 'query'],
+    ])
+    expect(first.bodyUsed).toBe(true)
+    expect(response).toBe(second)
+    await expect(response.text()).resolves.toBe('denied')
+  })
+
+  test('surfaces interaction requirements without treating them as retryable network failures', async () => {
+    const interaction = new Error('interaction_required')
+    const getToken = vi
+      .fn<TokenCredential['getToken']>()
+      .mockResolvedValueOnce({ token: 'cached', expiresOnTimestamp: 0 })
+      .mockRejectedValue(interaction)
+    const first = unauthorized()
+    const fetch = createFetchMock([() => first])
+    const client = new AzureClient({
+      credential: { getToken },
+      fetch,
+      retryOptions: { retryDelay: () => 0 },
+    })
+
+    await expect(client.fetch(url)).rejects.toBe(interaction)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(first.bodyUsed).toBe(true)
+  })
+
+  test('uses the existing retry budget for the claims replay', async () => {
+    const getToken = vi.fn<TokenCredential['getToken']>().mockResolvedValue({
+      token: 'token',
+      expiresOnTimestamp: 0,
+    })
+    const fetch = createFetchMock([() => unauthorized(), () => new Response(null, { status: 503 })])
+    const client = new AzureClient({
+      credential: { getToken },
+      fetch,
+      retryOptions: { maxRetries: 1 },
+    })
+    await expect(client.fetch(url)).resolves.toMatchObject({ status: 503 })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  test.each([
+    `Basic error="insufficient_claims", claims="${encoded}"`,
+    `Bearer error="invalid_token", claims="${encoded}"`,
+    `Bearer error="insufficient_claims", Basic realm="example", claims="${encoded}"`,
+    `Bearer error="insufficient_claims", claims="bad!"`,
+    `Bearer error="insufficient_claims", claims="${btoa('[]')}"`,
+    `${challenge}, claims="${encoded}"`,
+  ])('leaves unrelated or invalid challenges readable: %s', async (header) => {
+    const first = unauthorized(header)
+    const fetch = createFetchMock([() => first])
+    const getToken = vi
+      .fn<TokenCredential['getToken']>()
+      .mockResolvedValue({ token: 'initial', expiresOnTimestamp: 0 })
+    const client = new AzureClient({ credential: { getToken }, fetch })
+
+    const response = await client.fetch(url)
+    await expect(response.text()).resolves.toBe('denied')
+    expect(getToken).toHaveBeenCalledTimes(1)
+  })
+
+  test('respects disabled retries, caller vetoes and non-replayable requests', async () => {
+    const getToken = vi
+      .fn<TokenCredential['getToken']>()
+      .mockResolvedValue({ token: 'initial', expiresOnTimestamp: 0 })
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => unauthorized())
+    const client = new AzureClient({ credential: { getToken }, fetch })
+    const input = new Request(url, { method: 'POST', body: 'stream' })
+    for (const response of await Promise.all([
+      client.fetch(url, { azure: { retryOptions: { maxRetries: 0 } } }),
+      client.fetch(url, { azure: { retryOptions: { shouldRetry: () => false } } }),
+      client.fetch(input),
+    ])) {
+      expect(response.status).toBe(401)
+      expect(response.bodyUsed).toBe(false)
+    }
+    expect(getToken).toHaveBeenCalledTimes(3)
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+})

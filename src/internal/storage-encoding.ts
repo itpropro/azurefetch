@@ -41,3 +41,12 @@ export function createHmacSigner(base64Key: string): (text: string) => Promise<s
     return encodeBytesToBase64(await crypto.subtle.sign('HMAC', await key, encodeUtf8(text)))
   }
 }
+
+const base64Padding = /=+$/u
+
+export function encodeBase64Url(bytes: ArrayBuffer | ArrayBufferView): string {
+  return encodeBytesToBase64(bytes)
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(base64Padding, '')
+}
