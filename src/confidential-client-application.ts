@@ -164,8 +164,9 @@ export class ConfidentialClientApplication implements IConfidentialClientApplica
 
     return {
       authority: `${authority.origin}/${tenantId}/`,
+      // MSAL derives these fields from ID token claims. App-only tokens have none.
       uniqueId: '',
-      tenantId,
+      tenantId: '',
       scopes,
       account: null,
       idToken: '',

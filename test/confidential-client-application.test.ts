@@ -47,7 +47,8 @@ describe('Microsoft client contracts', () => {
     expect(result.expiresOn).toBeInstanceOf(Date)
     expect(result.refreshOn).toBeInstanceOf(Date)
     expect(result).toMatchObject({
-      tenantId: 'tenant',
+      authority: `${authority}/`,
+      tenantId: '',
       scopes,
       account: null,
       accessToken: 'first',
