@@ -84,6 +84,13 @@ interface BrowserToken extends AccessToken {
   scopes: string[]
 }
 
+function transientFailure(error: unknown): boolean {
+  return (
+    error instanceof TypeError ||
+    (error instanceof TokenRequestError && defaultRetryableStatuses.includes(error.status ?? 0))
+  )
+}
+
 function browserToken(payload: unknown, requested: string[]): BrowserToken {
   const granted = readString(payload, 'scope')
   return {
@@ -147,6 +154,7 @@ export class PublicClientApplication implements TokenCredential {
   readonly #storageKey?: string
   #resolved?: BrowserEndpoint
   #initialization?: Promise<void>
+  #restoreError?: Error
   readonly #capabilities: string[]
   #session?: Session
   #active = false
@@ -186,6 +194,10 @@ export class PublicClientApplication implements TokenCredential {
     if (!globalThis.isSecureContext || !('subtle' in globalThis.crypto)) {
       throw new Error('Sign-in requires Web Crypto in a secure browser context')
     }
+    await this.#resume()
+  }
+
+  async #resume(): Promise<void> {
     if (this.#storageKey !== undefined && this.#session === undefined && !isSignInCallback()) {
       this.#initialization ??= this.#restore(this.#storageKey, this.#generation)
       try {
@@ -240,19 +252,18 @@ export class PublicClientApplication implements TokenCredential {
     if (this.#redirect !== undefined) {
       return await this.#redirect
     }
-    const response = handleRedirect(
-      this.#endpoint,
-      typeof options === 'string' ? options : options?.hash,
-    )
-    if (response === null) {
-      return null
-    }
     try {
+      const response = handleRedirect(
+        this.#endpoint,
+        typeof options === 'string' ? options : options?.hash,
+      )
+      if (response === null) {
+        return null
+      }
       this.#redirect = this.#redeem(response, this.#generation)
       const result = await this.#redirect
       if (
-        typeof options === 'object' &&
-        options.navigateToLoginRequestUrl === true &&
+        (typeof options !== 'object' || options.navigateToLoginRequestUrl !== false) &&
         response.startPage !== undefined
       ) {
         const page = new URL(response.startPage)
@@ -261,6 +272,10 @@ export class PublicClientApplication implements TokenCredential {
         }
       }
       return result
+    } catch (error) {
+      // The callback took priority over a saved session. Recover it if sign-in failed.
+      await this.#resume()
+      throw error
     } finally {
       this.#redirect = undefined
     }
@@ -283,6 +298,7 @@ export class PublicClientApplication implements TokenCredential {
   public async signOut(): Promise<void> {
     this.#generation += 1
     this.#session = undefined
+    this.#restoreError = undefined
     this.#active = false
     if (this.#storageKey !== undefined) {
       globalThis.sessionStorage.removeItem(this.#storageKey)
@@ -333,11 +349,8 @@ export class PublicClientApplication implements TokenCredential {
     if (abortSignal?.aborted === true) {
       throw abortReason(abortSignal)
     }
-    if (tenantId !== undefined && this.#session?.account.tenantId !== tenantId) {
-      throw new InteractionRequiredAuthError('no_account_error', claims)
-    }
     const result = await waitForToken(
-      this.#silent({ scopes: resolveRequiredScopes(scopes), claims }, enableCae),
+      this.#silent({ scopes: resolveRequiredScopes(scopes), claims }, enableCae, tenantId),
       abortSignal,
     )
     return {
@@ -369,14 +382,16 @@ export class PublicClientApplication implements TokenCredential {
 
   async #post(form: Record<string, string>, request: AuthorizationOptions): Promise<unknown> {
     try {
+      // A custom header would force a CORS preflight on every browser token exchange.
+      const url = new URL(`${this.#endpoint.authority}/oauth2/v2.0/token`)
+      url.searchParams.set('client-request-id', request.correlationId)
       return await postTokenForm(
-        `${this.#endpoint.authority}/oauth2/v2.0/token`,
+        url.href,
         { client_id: this.#endpoint.clientId, client_info: '1', ...form },
         [...request.scopes, ...oidc],
         { retryOptions: { maxRetries: 0 } },
         undefined,
         request.claims,
-        request.correlationId,
       )
     } catch (error) {
       if (
@@ -409,20 +424,23 @@ export class PublicClientApplication implements TokenCredential {
       return
     }
     const request = this.#options({ scopes: saved.scopes })
+    let received = false
     try {
       const payload = await this.#post(
         { grant_type: 'refresh_token', refresh_token: saved.refreshToken },
         request,
       )
+      received = true
       this.#startSession(payload, request, saved.nonce, generation, saved)
     } catch (error) {
-      if (!(error instanceof InteractionRequiredAuthError) || generation !== this.#generation) {
-        throw error
+      if (generation !== this.#generation) {
+        return
       }
-      globalThis.sessionStorage.removeItem(key)
-      if (error.errorCode !== 'invalid_grant' || error.claims !== undefined) {
-        throw error
+      // Only a transport failure can be retried. Never reuse a grant after a bad token response.
+      if (received || !transientFailure(error)) {
+        globalThis.sessionStorage.removeItem(key)
       }
+      this.#restoreError = error instanceof Error ? error : new InteractionRequiredAuthError()
     }
   }
 
@@ -459,14 +477,26 @@ export class PublicClientApplication implements TokenCredential {
       tokens: new Map([[cacheKey(request.scopes, false), token]]),
     }
     this.#active = true
+    this.#restoreError = undefined
     this.#save(this.#session, request.scopes)
     return tokenResult(identity, token, request, false)
   }
 
-  async #silent(request: SilentRequest, enableCae = false): Promise<AuthenticationResult> {
+  async #silent(
+    request: SilentRequest,
+    enableCae = false,
+    tenantId?: string,
+  ): Promise<AuthenticationResult> {
+    if (this.#session === undefined && this.#storageKey !== undefined) {
+      await (this.#redirect ?? this.#resume())
+      if (this.#restoreError !== undefined) {
+        throw this.#restoreError
+      }
+    }
     const session = this.#session
     if (
       session === undefined ||
+      (tenantId !== undefined && session.account.tenantId !== tenantId) ||
       (request.account === undefined ? !this.#active : this.getAccount(request.account) === null)
     ) {
       throw new InteractionRequiredAuthError('no_account_error', request.claims)
@@ -522,11 +552,8 @@ export class PublicClientApplication implements TokenCredential {
         options,
       )
     } catch (error) {
-      const transient =
-        error instanceof TypeError ||
-        (error instanceof TokenRequestError && defaultRetryableStatuses.includes(error.status ?? 0))
       if (
-        transient &&
+        transientFailure(error) &&
         usable &&
         this.#session === session &&
         Date.now() < cached.expiresOnTimestamp

@@ -340,9 +340,10 @@ Serve the app at `/callback` too. On return, `handleRedirectPromise()` checks
 state, removes OAuth response fields from the URL, exchanges the code once
 and checks the ID token's issuer, audience, timestamps and nonce. It accepts
 identity data only from the configured HTTPS token endpoint. The app can read
-`app.getActiveAccount()?.username`, `.tenantId` and `.idTokenClaims`. Pass
-`{ navigateToLoginRequestUrl: true }` to `handleRedirectPromise` to restore the
-original same-origin URL before the router starts.
+`app.getActiveAccount()?.username`, `.tenantId` and `.idTokenClaims`.
+By default, `handleRedirectPromise()` restores the original same-origin URL
+with the History API before the router starts. Pass
+`{ navigateToLoginRequestUrl: false }` to stay on the callback route.
 
 For popup-only sign-in, register a blank callback page so a router can't erase
 the response before the opener reads it. Call `app.loginPopup({ scopes })` from
@@ -356,6 +357,9 @@ only pending redirects use session storage. To keep a session across reloads,
 add `cache: { cacheLocation: 'sessionStorage' }` alongside `auth`. This makes
 the rotating refresh token readable by scripts on the same origin. On reload,
 `initialize()` requests fresh tokens and checks that the account still matches.
+If that fails, the app starts without an active account. The next silent token
+request retries a temporary failure or reports the error, including any claims
+challenge. A rejected grant is removed from storage.
 `BrowserCredential` is an alias for `PublicClientApplication`. `signIn` opens a
 popup and `signOut` clears the local session. Use `logoutRedirect({ account })`
 to sign out of Entra with the account's login hint when available.

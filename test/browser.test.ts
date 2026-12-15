@@ -123,10 +123,10 @@ test('redeems a callback once, restores the account and renews with the latest r
     tenantId: tenant,
     fromCache: false,
   })
-  expect(fetch.mock.calls[0]?.[0]).toBe(`${auth.authority}/oauth2/v2.0/token`)
-  expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('client-request-id')).toBe(
-    query.get('client-request-id'),
+  expect(fetch.mock.calls[0]?.[0]).toBe(
+    `${auth.authority}/oauth2/v2.0/token?client-request-id=${query.get('client-request-id')}`,
   )
+  expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).has('client-request-id')).toBe(false)
   const { code_verifier: codeVerifier, ...exchange } = Object.fromEntries(forms[0] ?? [])
   expect(codeVerifier).toMatch(verifier)
   expect(exchange).toStrictEqual({
@@ -306,21 +306,28 @@ test('a different account cannot replace the saved session on reload', async () 
     }),
   )
   const next = new PublicClientApplication({ auth, cache })
-  await expect(next.initialize()).rejects.toThrow('Unexpected account')
+  await next.initialize()
+  await expect(next.acquireTokenSilent({ scopes })).rejects.toThrow('Unexpected account')
+  const reloaded = await PublicClientApplication.createPublicClientApplication({ auth, cache })
+  expect(reloaded.getActiveAccount()).toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(2)
   expect(next.getActiveAccount()).toBeNull()
 })
 
-test('drops an expired saved grant and lets the user sign in again', async () => {
-  const { client, fetch } = await begin({}, {}, cache)
-  await client.handleRedirectPromise()
-  fetch.mockResolvedValueOnce(jsonResponse({ error: 'invalid_grant' }, 400))
-  const next = await PublicClientApplication.createPublicClientApplication({ auth, cache })
-  expect(next.getActiveAccount()).toBeNull()
-  await next.initialize()
-  expect(fetch).toHaveBeenCalledTimes(2)
-  await next.loginRedirect({ scopes })
-  expect(new URL(page.href).pathname).toContain('/authorize')
-})
+test.each(['invalid_grant', 'unauthorized_client'])(
+  'drops a rejected saved grant (%s) and lets the user sign in again',
+  async (error) => {
+    const { client, fetch } = await begin({}, {}, cache)
+    await client.handleRedirectPromise()
+    fetch.mockResolvedValueOnce(jsonResponse({ error }, 400))
+    const next = await PublicClientApplication.createPublicClientApplication({ auth, cache })
+    expect(next.getActiveAccount()).toBeNull()
+    await next.initialize()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await next.loginRedirect({ scopes })
+    expect(new URL(page.href).pathname).toContain('/authorize')
+  },
+)
 
 test('does not fall back to expired tokens during an outage', async () => {
   const { client, fetch } = await begin({}, { expires_in: 0 })
@@ -329,12 +336,65 @@ test('does not fall back to expired tokens during an outage', async () => {
   await expect(client.acquireTokenSilent({ scopes })).rejects.toMatchObject({ status: 503 })
 })
 
-test('keeps tokens in memory by default and restores the requested local route on demand', async () => {
+test('keeps tokens in memory and restores the original route by default', async () => {
   page.href = 'https://spa.example/work?filter=recent#item'
   const { client, fetch } = await begin()
-  await client.handleRedirectPromise({ navigateToLoginRequestUrl: true })
+  await client.handleRedirectPromise()
   expect(page.href).toBe('https://spa.example/work?filter=recent#item')
   const next = await PublicClientApplication.createPublicClientApplication({ auth, cache })
   expect(next.getActiveAccount()).toBeNull()
   expect(fetch).toHaveBeenCalledOnce()
+})
+
+test('can stay on the callback route after the code exchange', async () => {
+  page.href = 'https://spa.example/work'
+  const { client } = await begin()
+  await client.handleRedirectPromise({ navigateToLoginRequestUrl: false })
+  expect(page.href).toBe(auth.redirectUri)
+})
+
+test('starts offline and retries a saved session once for concurrent silent calls', async () => {
+  const { client, fetch, forms } = await begin({}, {}, cache)
+  await client.handleRedirectPromise()
+  fetch.mockRejectedValueOnce(new TypeError('offline'))
+  const next = await PublicClientApplication.createPublicClientApplication({ auth, cache })
+  expect(next.getActiveAccount()).toBeNull()
+  const [token, result] = await Promise.all([
+    next.getToken(scopes, { tenantId: tenant }),
+    next.acquireTokenSilent({ scopes }),
+  ])
+  expect(token.token).toBe('access-2')
+  expect(result.accessToken).toBe(token.token)
+  expect(forms[1]?.get('refresh_token')).toBe('refresh-1')
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+test('returns a reload claims challenge from silent acquisition without blocking startup', async () => {
+  const { client, fetch } = await begin({}, {}, cache)
+  await client.handleRedirectPromise()
+  const claims = '{"access_token":{"acrs":{"values":["c1"]}}}'
+  fetch.mockResolvedValueOnce(jsonResponse({ error: 'interaction_required', claims }, 400))
+  const next = await PublicClientApplication.createPublicClientApplication({ auth, cache })
+  await expect(next.getToken(scopes)).rejects.toMatchObject({
+    name: 'InteractionRequiredAuthError',
+    claims,
+  })
+  const reloaded = await PublicClientApplication.createPublicClientApplication({ auth, cache })
+  expect(reloaded.getActiveAccount()).toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+test('reports redirect cancellation and restores the previous account', async () => {
+  const { client, fetch } = await begin({}, {}, cache)
+  await client.handleRedirectPromise()
+  await client.acquireTokenRedirect({ scopes })
+  const url = new URL(auth.redirectUri)
+  url.searchParams.set('state', new URL(page.href).searchParams.get('state') ?? '')
+  url.searchParams.set('error', 'access_denied')
+  page.href = url.href
+  const next = await PublicClientApplication.createPublicClientApplication({ auth, cache })
+  expect(fetch).toHaveBeenCalledOnce()
+  await expect(next.handleRedirectPromise()).rejects.toMatchObject({ errorCode: 'access_denied' })
+  expect(page.href).toBe(auth.redirectUri)
+  expect(next.getActiveAccount()?.localAccountId).toBe('object')
 })
