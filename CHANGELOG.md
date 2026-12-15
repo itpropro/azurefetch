@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.0](https://github.com/itpropro/azurefetch/compare/v0.7.0...v0.8.0) (2026-12-15)
+
+
+### Features
+
+* **azurefetch:** add browser PKCE sign-in and claims challenge retries ([a9a1991](https://github.com/itpropro/azurefetch/commit/a9a1991e8b0168043806965b4345ba79b2e65067))
+* **azurefetch:** add browser PKCE sign-in and claims challenge retries ([#85](https://github.com/itpropro/azurefetch/issues/85)) ([3003761](https://github.com/itpropro/azurefetch/commit/30037611dc4ef6df8c5fc4f5ddf808ec9e06e99f))
+* **azurefetch:** add MSAL client credentials and slim service imports ([#84](https://github.com/itpropro/azurefetch/issues/84)) ([c701e15](https://github.com/itpropro/azurefetch/commit/c701e15ab778f8b245fa825fb031b912b2452a84))
+* **core:** support MSAL client credentials and slim service imports ([40d8756](https://github.com/itpropro/azurefetch/commit/40d8756ce9dff2fd353a6f3178771c13ddde92b6))
+
+
+### Bug Fixes
+
+* **azurefetch:** harden blob URLs, Key Vault parsing and release checkout ([4ffb66c](https://github.com/itpropro/azurefetch/commit/4ffb66c46c8ac37bf30e02d61e79ddb19cc02efe))
+* **azurefetch:** harden storage URLs, Key Vault, PowerShell and release ([#81](https://github.com/itpropro/azurefetch/issues/81)) ([8f8f156](https://github.com/itpropro/azurefetch/commit/8f8f1569c49045fa4caa543fac0fc97e227cded5))
+* **azurefetch:** keep SPA startup available during session recovery ([0930e28](https://github.com/itpropro/azurefetch/commit/0930e287384d9f75d111c434ddcd5043913b279a))
+* **azurefetch:** restore tab sessions and preserve MSAL account claims ([5dded0c](https://github.com/itpropro/azurefetch/commit/5dded0c1c4defbea24155c3f87df69d9cf46e363))
+* **azurefetch:** stop Azure PowerShell lookup in the working directory ([ea56a70](https://github.com/itpropro/azurefetch/commit/ea56a70e412d0652c822cb597a847020bf82cb03))
+* **core:** align MSAL cancellation, claims and tenant handling ([c6b9a5e](https://github.com/itpropro/azurefetch/commit/c6b9a5e6f2a909f4f55c405e32d78c33f444d6e6))
+* **core:** match MSAL tenant metadata for app-only tokens ([207dcb3](https://github.com/itpropro/azurefetch/commit/207dcb3f9367e37039af1e5c869d7be1e963e2f9))
+
 ## [0.7.0](https://github.com/itpropro/azurefetch/compare/v0.6.2...v0.7.0) (2026-11-18)
 
 
