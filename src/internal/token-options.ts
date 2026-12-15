@@ -116,7 +116,7 @@ export function tokenRequestClaims(
   capabilities: string[] | undefined,
 ): string | undefined {
   if (capabilities === undefined || capabilities.length === 0) {
-    return typeof claims === 'string' ? claims : JSON.stringify(claims)
+    return typeof claims === 'object' ? JSON.stringify(claims) : claims
   }
 
   const challenge = typeof claims === 'string' ? parseClaims(claims) : claims

@@ -326,6 +326,11 @@ tokens in memory. A nonempty `claims` challenge or `skipCache: true` requests a
 fresh token. Use `claimsFromClient` for stable application claims. They get a
 separate cache entry and take precedence over matching challenge fields.
 
+Azurefetch rejects malformed claims and requires each nonempty claims string
+to encode a JSON object. It omits MSAL's default optional `id_token` claims.
+Passing a `clientAssertion` on a single request leaves the application's cached
+tokens untouched.
+
 Cancelling a service request stops its wait for an application token. The token
 request can still finish and populate the cache for other callers.
 
