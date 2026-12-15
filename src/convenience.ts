@@ -1,5 +1,5 @@
 import { BlockBlobClient } from './block-blob-client'
-import type { AzureClient } from './client'
+import type { AzureClient } from './internal/azure-client'
 import type { ListOptions } from './internal/paging'
 import { StorageTransport, tableProtocol } from './internal/storage-request'
 import type { StorageClientOptions } from './internal/storage-request'

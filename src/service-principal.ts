@@ -1,7 +1,8 @@
+import { tokenRequestClaims } from './internal/claims'
 import { normalizeToken, postTokenForm, tokenEndpoint } from './internal/oauth'
 import { resolveRequiredScopes } from './internal/request-core'
 import type { RetryOptions } from './internal/request-core'
-import { requireTenantId, tokenRequestClaims } from './internal/token-options'
+import { requireTenantId } from './internal/token-options'
 import { TokenRequestError } from './token-request-error'
 import type { AccessToken } from './types'
 

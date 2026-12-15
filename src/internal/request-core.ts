@@ -68,6 +68,14 @@ export async function getAuthorizationHeader(
     return `${result.tokenType} ${result.accessToken}`
   }
 
+  return await tokenHeader(credential, scopes, ...options)
+}
+
+export async function tokenHeader(
+  credential: TokenCredential,
+  scopes: string[],
+  ...options: [GetTokenOptions?]
+): Promise<string> {
   const token = await credential.getToken(scopes, ...options)
   if (token === null) {
     throw new Error('Unable to resolve a token from the configured credential')
@@ -109,6 +117,8 @@ export interface RetrySettings extends RetryOptions {
   signal?: AbortSignal | null
   /** A stream body is consumed by the first attempt, so it is never retried. */
   body?: BodyInit | null
+  /** Prepare one new authorization, only if the service sent a supported 401 challenge. */
+  onChallenge?: (response: Response) => (() => Promise<void>) | undefined
 }
 
 /**
@@ -129,14 +139,23 @@ export async function sendWithRetry(
   const maxRetryDelayInMs = options.maxRetryDelayInMs ?? defaultMaxRetryDelayInMs
   const retryableStatuses = options.retryableStatuses ?? defaultRetryableStatuses
 
+  let onChallenge = options.onChallenge
+
   const sendAttempt = async (attempt: number): Promise<Response> => {
     signal?.throwIfAborted()
     let context: RetryContext
     let retryable: boolean
+    let reauthorize: (() => Promise<void>) | undefined
     try {
       const response = await send(attempt < maxRetries)
-      retryable = retryableStatuses.includes(response.status)
-      if (attempt >= maxRetries || (!retryable && options.shouldRetry === undefined)) {
+      if (attempt >= maxRetries) {
+        return response
+      }
+      if (response.status === 401) {
+        reauthorize = onChallenge?.(response)
+      }
+      retryable = reauthorize !== undefined || retryableStatuses.includes(response.status)
+      if (!retryable && options.shouldRetry === undefined) {
         return response
       }
       context = { attempt, response, retryAfterInMs: parseRetryAfter(response.headers) }
@@ -158,9 +177,14 @@ export async function sendWithRetry(
     const delayInMs =
       options.retryDelay?.(context) ??
       context.retryAfterInMs ??
-      exponentialDelay(attempt, retryDelayInMs, maxRetryDelayInMs)
+      (reauthorize === undefined ? exponentialDelay(attempt, retryDelayInMs, maxRetryDelayInMs) : 0)
     await context.response?.body?.cancel()
     await wait(Math.max(0, delayInMs), signal)
+    if (reauthorize !== undefined) {
+      // Token failures (including interaction_required) are not transient fetch errors.
+      onChallenge = undefined
+      await reauthorize()
+    }
     return await sendAttempt(attempt + 1)
   }
 

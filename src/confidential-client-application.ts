@@ -1,3 +1,4 @@
+import { mergeClaims, parseClaims, tokenRequestClaims } from './internal/claims'
 import {
   jwtBearerAssertionType,
   normalizeToken,
@@ -7,12 +8,7 @@ import {
 import { resolveRequiredScopes } from './internal/request-core'
 import { getCachedToken } from './internal/token'
 import type { TokenCache } from './internal/token'
-import {
-  mergeClaims,
-  parseClaims,
-  requireTenantId,
-  tokenRequestClaims,
-} from './internal/token-options'
+import { requireTenantId } from './internal/token-options'
 import { sanitizeAuthorityHost } from './internal/url'
 
 type ClientAssertion =

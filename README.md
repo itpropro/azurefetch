@@ -21,7 +21,7 @@ Fetch-first Azure utilities for modern runtimes.
 
 ## Current status
 
-azurefetch ships one ESM entrypoint targeting ES2022, includes TypeScript declarations, and has no runtime dependencies.
+Azurefetch ships ES2022 modules with TypeScript declarations and zero runtime dependencies.
 
 | Area              | Implemented operations                                                                                                                         |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -277,7 +277,7 @@ start of the template. Interpolated `bigint` values use the OData Int64 format.
 - `getToken(scopes, options?)`, the `TokenCredential` shape of `@azure/core-auth`
 - `acquireTokenByClientCredential({ scopes })`, the application token method of `@azure/msal-node`
 
-If no credential is provided, it uses a `DefaultAzureCredential` for the configured authority host.
+The root client uses `DefaultAzureCredential` when you omit the credential. The browser client requires an explicit credential.
 
 `DefaultAzureCredential` and `ClientSecretCredential` are `TokenCredential`s, so Azure SDK clients can use them. Their `getToken` honors these options:
 
@@ -293,6 +293,70 @@ Requests using token credentials also require HTTPS. OAuth, managed identity, an
 the storage transport handle redirects manually. Key Vault and App Configuration
 requests default to manual redirects. Direct `AzureClient.fetch` calls use the
 redirect policy of the supplied request or request options.
+
+### Browser sign-in with PKCE
+
+Import both clients from `azurefetch/browser` in a single-page app. Register
+the exact redirect URI as a **Single-page application** in Microsoft Entra
+and grant the delegated permissions the app uses. Use HTTPS or localhost.
+Keep client secrets and private keys out of the app.
+
+```ts
+import {
+  AzureClient,
+  InteractionRequiredAuthError,
+  PublicClientApplication,
+} from 'azurefetch/browser'
+
+const scopes = ['https://management.azure.com/user_impersonation']
+const app = new PublicClientApplication({
+  auth: {
+    clientId: 'your-application-id',
+    authority: 'https://login.microsoftonline.com/your-tenant-id',
+    redirectUri: new URL('/callback', location.origin).href,
+  },
+})
+
+await app.initialize()
+await app.handleRedirectPromise() // Run before your router processes the URL.
+
+const arm = new AzureClient({ credential: app, scope: scopes })
+
+async function loadSubscriptions() {
+  try {
+    const response = await arm.fetch(
+      'https://management.azure.com/subscriptions?api-version=2022-12-01',
+    )
+    if (!response.ok) throw new Error(`ARM returned ${response.status}`)
+    return await response.json()
+  } catch (error) {
+    if (!(error instanceof InteractionRequiredAuthError)) throw error
+    await app.loginRedirect({ scopes, claims: error.claims })
+  }
+}
+```
+
+Serve the app at `/callback` too. On return, `handleRedirectPromise()` checks
+state, removes OAuth response fields from the URL, exchanges the code once
+and checks the ID token's issuer, audience, timestamps and nonce. It accepts
+identity data only from the configured HTTPS token endpoint. The app can read
+`app.getActiveAccount()?.username` and `.tenantId` and resume its work.
+
+For a popup, call `app.loginPopup({ scopes })` from a user gesture. Use a redirect
+if the browser blocks popups or the page's opener policy prevents communication.
+`acquireTokenSilent({ scopes })` and Azure SDK `getToken` never open a window.
+They rotate refresh tokens in memory. An interaction error lets the UI request
+sign-in or MFA. Show an error or a sign-in button if interaction fails again.
+
+The client supports one active account. Tokens last until sign-out or page reload.
+Only a pending redirect uses tab-scoped session storage. `BrowserCredential` is
+an alias for `PublicClientApplication`. `signIn` opens a popup and `signOut`
+clears the local session. Use `logoutRedirect` to sign out of Entra too.
+
+Both `AzureClient` entry points can replay a request once for a Bearer
+`insufficient_claims` challenge. This uses the existing retry budget and requires
+a replayable body and a credential with `getToken`. A cross-origin API needs to
+expose `WWW-Authenticate` in its CORS response.
 
 ### MSAL Node client credentials
 
@@ -336,8 +400,7 @@ request can still finish and populate the cache for other callers.
 
 The wrapper covers bearer tokens for applications. It returns `accessToken`,
 `expiresOn`, `fromCache` and the other application result fields. It uses
-Azurefetch errors and retries. Use MSAL Node for interactive authentication,
-persistent cache plugins, authority discovery and other MSAL flows. Keep
+Azurefetch errors and retries. Use MSAL Node for persistent cache plugins, authority discovery and other server flows. Keep
 client secrets and private keys on the server.
 
 ### Default credential chain
@@ -425,11 +488,12 @@ until a request needs it. Supplying a credential avoids that download. Importing
 Run `bun run check` to see the initial and total gzipped sizes for representative
 browser imports. The total includes any deferred chunks.
 
-## Public entrypoint
+## Public entrypoints
 
-| Entry point  | Purpose                                                                                                                             |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `azurefetch` | Main public API: fetch helpers, Blob, Table, Key Vault, App Configuration, shared credentials, and default Azure credential helpers |
+| Entry point          | Purpose                                                                                                                             |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `azurefetch/browser` | Browser-only MSAL client, Azure SDK token credential and HTTP client without the server credential chain                            |
+| `azurefetch`         | Main public API: fetch helpers, Blob, Table, Key Vault, App Configuration, shared credentials, and default Azure credential helpers |
 
 ## License
 

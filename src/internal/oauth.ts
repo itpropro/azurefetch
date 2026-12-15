@@ -1,6 +1,6 @@
 import { TokenRequestError } from '../token-request-error'
 import type { AccessToken } from '../types'
-import { jsonProperty, parseSensitiveJson, readErrorBody } from './json'
+import { jsonProperty, parseSensitiveJson, readErrorBody, readString } from './json'
 import { defaultFetch, sendWithRetry, validatedUrl } from './request-core'
 import type { RetryOptions } from './request-core'
 import { sanitizeAuthorityHost } from './url'
@@ -75,6 +75,8 @@ export async function fetchJson(
     typeof description === 'string' ? `${status}: ${description}` : status,
     response.status,
     typeof code === 'string' ? code : undefined,
+    undefined,
+    readString(payload, 'claims'),
   )
 }
 
