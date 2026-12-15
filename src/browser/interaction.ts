@@ -21,6 +21,7 @@ export interface AuthorizationOptions extends BrowserEndpoint {
 }
 
 interface Transaction extends AuthorizationOptions {
+  startPage?: string
   verifier: string
   nonce: string
   oauthState: string
@@ -28,6 +29,7 @@ interface Transaction extends AuthorizationOptions {
 }
 
 export interface AuthorizationCode extends AuthorizationOptions {
+  startPage?: string
   code: string
   verifier: string
   nonce: string
@@ -42,6 +44,7 @@ export const interactiveErrors = new Set([
   'account_selection_required',
 ])
 
+const signInState = /^(?:redirect|popup)\./u
 const lifetimeMs = 10 * 60_000
 const active = new Map<string, { expiresAt: number; popup?: Window }>()
 const responseFields = [
@@ -122,6 +125,7 @@ function transactionMatches(tx: unknown, endpoint: BrowserEndpoint): tx is Trans
 export async function startRedirect(options: AuthorizationOptions): Promise<void> {
   const key = storageKey(options)
   const tx = begin(options, 'redirect')
+  tx.startPage = globalThis.location.href
   const stored = JSON.stringify(tx)
   globalThis.sessionStorage.setItem(key, stored)
   active.set(key, { expiresAt: tx.expiresAt })
@@ -131,6 +135,8 @@ export async function startRedirect(options: AuthorizationOptions): Promise<void
       throw new Error('Sign-in was cancelled')
     }
     globalThis.location.assign(url)
+    // Back can restore this document from the browser cache. Only the stored transaction survives.
+    active.delete(key)
   } catch (error) {
     if (globalThis.sessionStorage.getItem(key) === stored) {
       clearInteraction(options)
@@ -188,6 +194,13 @@ function validateCallback(tx: Transaction, page: URL, params: URLSearchParams): 
 
 function hasResult(params: URLSearchParams): boolean {
   return params.has('code') || params.has('error')
+}
+
+export function isSignInCallback(): boolean {
+  const page = new URL(globalThis.location.href)
+  return [page.searchParams, new URLSearchParams(page.hash.slice(1))].some(
+    (params) => hasResult(params) && signInState.test(params.get('state') ?? ''),
+  )
 }
 
 export function handleRedirect(

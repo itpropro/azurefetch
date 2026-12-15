@@ -1,7 +1,7 @@
 import { parseClaims, tokenRequestClaims } from '../internal/claims'
 import { readString } from '../internal/json'
 import { normalizeToken, postTokenForm } from '../internal/oauth'
-import { resolveRequiredScopes } from '../internal/request-core'
+import { defaultRetryableStatuses, resolveRequiredScopes } from '../internal/request-core'
 import { isDueForRefresh } from '../internal/token'
 import { abortReason, waitForToken } from '../internal/token-wait'
 import { TokenRequestError } from '../token-request-error'
@@ -12,12 +12,15 @@ import type { AccountInfo, Identity, IdTokenClaims } from './identity'
 import {
   clearInteraction,
   handleRedirect,
+  isSignInCallback,
   startPopup,
   startRedirect,
   oidc,
   interactiveErrors,
 } from './interaction'
 import type { AuthorizationCode, AuthorizationOptions, BrowserEndpoint } from './interaction'
+import { accountBinding, BrowserCacheLocation, readSession } from './session'
+import type { SavedSession } from './session'
 
 export interface Configuration {
   auth: {
@@ -77,10 +80,22 @@ export interface AuthenticationResult {
   state?: string
 }
 
+interface BrowserToken extends AccessToken {
+  scopes: string[]
+}
+
+function browserToken(payload: unknown, requested: string[]): BrowserToken {
+  const granted = readString(payload, 'scope')
+  return {
+    ...normalizeToken(payload),
+    scopes: granted === undefined ? requested : resourceScopes(granted.split(' ')),
+  }
+}
+
 interface Session extends Identity {
   nonce: string
   refreshToken?: string
-  tokens: Map<string, AccessToken>
+  tokens: Map<string, BrowserToken>
   pending?: Promise<AuthenticationResult>
 }
 
@@ -98,8 +113,8 @@ function cacheKey(scopes: string[], cae: boolean): string {
 
 function tokenResult(
   identity: Identity,
-  token: AccessToken,
-  options: Pick<AuthorizationOptions, 'authority' | 'correlationId' | 'state' | 'scopes'>,
+  token: BrowserToken,
+  options: Pick<AuthorizationOptions, 'authority' | 'correlationId' | 'state'>,
   fromCache: boolean,
 ): AuthenticationResult {
   const { account, idToken, idTokenClaims } = identity
@@ -107,7 +122,7 @@ function tokenResult(
     authority: `${options.authority}/`,
     uniqueId: account.localAccountId,
     tenantId: account.tenantId,
-    scopes: options.scopes,
+    scopes: [...token.scopes],
     account,
     idToken,
     idTokenClaims,
@@ -128,8 +143,10 @@ export type IPublicClientApplication = Omit<
 
 /** Interactive Entra sign-in for one browser account. Silent calls never open UI. */
 export class PublicClientApplication implements TokenCredential {
-  readonly #endpoint: BrowserEndpoint
-  readonly #logoutUri: string | null
+  readonly #auth: Configuration['auth'] & { authority: string }
+  readonly #storageKey?: string
+  #resolved?: BrowserEndpoint
+  #initialization?: Promise<void>
   readonly #capabilities: string[]
   #session?: Session
   #active = false
@@ -140,20 +157,21 @@ export class PublicClientApplication implements TokenCredential {
     if (!auth.clientId.trim()) {
       throw new TypeError('A client ID is required')
     }
-    if (cache?.cacheLocation !== undefined && cache.cacheLocation !== 'memoryStorage') {
-      throw new TypeError('Application tokens are kept in memory')
-    }
-    const redirectUri = localRedirect(auth.redirectUri)
-    this.#endpoint = {
-      clientId: auth.clientId,
-      authority: normalizeAuthority(auth.authority),
-      redirectUri,
-    }
-    this.#logoutUri =
-      auth.postLogoutRedirectUri === null
-        ? null
-        : localRedirect(auth.postLogoutRedirectUri ?? redirectUri)
+    const authority = normalizeAuthority(auth.authority)
+    this.#auth = { ...auth, authority }
     this.#capabilities = [...(auth.clientCapabilities ?? [])]
+    const location = cache?.cacheLocation ?? BrowserCacheLocation.MemoryStorage
+    if (location === BrowserCacheLocation.SessionStorage) {
+      this.#storageKey = `azurefetch.session.${JSON.stringify([auth.clientId, authority])}`
+    } else if (location !== BrowserCacheLocation.MemoryStorage) {
+      throw new TypeError('Use memoryStorage or sessionStorage for browser tokens')
+    }
+  }
+
+  get #endpoint(): BrowserEndpoint {
+    const { clientId, authority, redirectUri } = this.#auth
+    this.#resolved ??= { clientId, authority, redirectUri: localRedirect(redirectUri) }
+    return this.#resolved
   }
 
   public static async createPublicClientApplication(
@@ -167,6 +185,14 @@ export class PublicClientApplication implements TokenCredential {
   public async initialize(): Promise<void> {
     if (!globalThis.isSecureContext || !('subtle' in globalThis.crypto)) {
       throw new Error('Sign-in requires Web Crypto in a secure browser context')
+    }
+    if (this.#storageKey !== undefined && this.#session === undefined && !isSignInCallback()) {
+      this.#initialization ??= this.#restore(this.#storageKey, this.#generation)
+      try {
+        await this.#initialization
+      } finally {
+        this.#initialization = undefined
+      }
     }
   }
 
@@ -223,7 +249,18 @@ export class PublicClientApplication implements TokenCredential {
     }
     try {
       this.#redirect = this.#redeem(response, this.#generation)
-      return await this.#redirect
+      const result = await this.#redirect
+      if (
+        typeof options === 'object' &&
+        options.navigateToLoginRequestUrl === true &&
+        response.startPage !== undefined
+      ) {
+        const page = new URL(response.startPage)
+        if (page.origin === globalThis.location.origin) {
+          globalThis.history.replaceState(globalThis.history.state, '', page.href)
+        }
+      }
+      return result
     } finally {
       this.#redirect = undefined
     }
@@ -247,6 +284,9 @@ export class PublicClientApplication implements TokenCredential {
     this.#generation += 1
     this.#session = undefined
     this.#active = false
+    if (this.#storageKey !== undefined) {
+      globalThis.sessionStorage.removeItem(this.#storageKey)
+    }
     clearInteraction(this.#endpoint)
   }
 
@@ -259,13 +299,20 @@ export class PublicClientApplication implements TokenCredential {
       throw new InteractionRequiredAuthError('no_account_error')
     }
     const redirect =
-      request.postLogoutRedirectUri === undefined ? this.#logoutUri : request.postLogoutRedirectUri
+      request.postLogoutRedirectUri === undefined
+        ? this.#auth.postLogoutRedirectUri
+        : request.postLogoutRedirectUri
     const url = new URL(`${this.#endpoint.authority}/oauth2/v2.0/logout`)
     if (redirect !== null) {
-      url.searchParams.set('post_logout_redirect_uri', localRedirect(redirect))
+      url.searchParams.set(
+        'post_logout_redirect_uri',
+        localRedirect(redirect ?? this.#endpoint.redirectUri),
+      )
     }
-    if (request.logoutHint !== undefined) {
-      url.searchParams.set('logout_hint', request.logoutHint)
+    const logoutHint =
+      request.logoutHint ?? (request.account ? this.#session?.account.loginHint : undefined)
+    if (logoutHint !== undefined) {
+      url.searchParams.set('logout_hint', logoutHint)
     }
     if (request.state !== undefined) {
       url.searchParams.set('state', request.state)
@@ -324,11 +371,12 @@ export class PublicClientApplication implements TokenCredential {
     try {
       return await postTokenForm(
         `${this.#endpoint.authority}/oauth2/v2.0/token`,
-        { client_id: this.#endpoint.clientId, ...form },
+        { client_id: this.#endpoint.clientId, client_info: '1', ...form },
         [...request.scopes, ...oidc],
         { retryOptions: { maxRetries: 0 } },
         undefined,
         request.claims,
+        request.correlationId,
       )
     } catch (error) {
       if (
@@ -352,24 +400,66 @@ export class PublicClientApplication implements TokenCredential {
       },
       request,
     )
-    const token = normalizeToken(payload)
-    const identity = readIdentity(
-      readString(payload, 'id_token') ?? '',
-      this.#endpoint.authority,
-      this.#endpoint.clientId,
-      request.nonce,
-    )
+    return this.#startSession(payload, request, request.nonce, generation)
+  }
+
+  async #restore(key: string, generation: number): Promise<void> {
+    const saved = readSession(key)
+    if (saved === undefined) {
+      return
+    }
+    const request = this.#options({ scopes: saved.scopes })
+    try {
+      const payload = await this.#post(
+        { grant_type: 'refresh_token', refresh_token: saved.refreshToken },
+        request,
+      )
+      this.#startSession(payload, request, saved.nonce, generation, saved)
+    } catch (error) {
+      if (!(error instanceof InteractionRequiredAuthError) || generation !== this.#generation) {
+        throw error
+      }
+      globalThis.sessionStorage.removeItem(key)
+      if (error.errorCode !== 'invalid_grant' || error.claims !== undefined) {
+        throw error
+      }
+    }
+  }
+
+  #save(session: Session, scopes: string[]): void {
+    if (this.#storageKey === undefined) {
+      return
+    }
+    const { refreshToken, nonce } = session
+    if (refreshToken === undefined || refreshToken === '') {
+      globalThis.sessionStorage.removeItem(this.#storageKey)
+      return
+    }
+    const saved: SavedSession = { ...accountBinding(session), refreshToken, nonce, scopes }
+    globalThis.sessionStorage.setItem(this.#storageKey, JSON.stringify(saved))
+  }
+
+  #startSession(
+    payload: unknown,
+    request: AuthorizationOptions,
+    nonce: string,
+    generation: number,
+    saved?: SavedSession,
+  ): AuthenticationResult {
+    const token = browserToken(payload, request.scopes)
+    const identity = readIdentity(payload, request.authority, request.clientId, nonce, saved)
     if (generation !== this.#generation) {
       throw new InteractionRequiredAuthError()
     }
     this.#generation += 1
     this.#session = {
       ...identity,
-      nonce: request.nonce,
-      refreshToken: readString(payload, 'refresh_token'),
+      nonce,
+      refreshToken: readString(payload, 'refresh_token') ?? saved?.refreshToken,
       tokens: new Map([[cacheKey(request.scopes, false), token]]),
     }
     this.#active = true
+    this.#save(this.#session, request.scopes)
     return tokenResult(identity, token, request, false)
   }
 
@@ -414,34 +504,54 @@ export class PublicClientApplication implements TokenCredential {
     }
     const key = cacheKey(options.scopes, cae)
     const cached = session.tokens.get(key)
-    if (!force && cached !== undefined && !isDueForRefresh(cached, Date.now())) {
+    const usable = !force && cached !== undefined && Date.now() < cached.expiresOnTimestamp
+    const refreshToken = session.refreshToken ?? ''
+    if (usable && (!refreshToken || !isDueForRefresh(cached, Date.now()))) {
       return tokenResult(session, cached, options, true)
     }
-    if (session.refreshToken === undefined || session.refreshToken === '') {
+    if (force) {
+      session.tokens.delete(key)
+    }
+    if (!refreshToken) {
       throw new InteractionRequiredAuthError('interaction_required', options.claims)
     }
-    session.tokens.delete(key)
-    const payload = await this.#post(
-      { grant_type: 'refresh_token', refresh_token: session.refreshToken },
-      options,
-    )
+    let payload: unknown
+    try {
+      payload = await this.#post(
+        { grant_type: 'refresh_token', refresh_token: refreshToken },
+        options,
+      )
+    } catch (error) {
+      const transient =
+        error instanceof TypeError ||
+        (error instanceof TokenRequestError && defaultRetryableStatuses.includes(error.status ?? 0))
+      if (
+        transient &&
+        usable &&
+        this.#session === session &&
+        Date.now() < cached.expiresOnTimestamp
+      ) {
+        return tokenResult(session, cached, options, true)
+      }
+      throw error
+    }
     if (this.#session !== session) {
       throw new InteractionRequiredAuthError()
     }
-    const token = normalizeToken(payload)
-    const idToken = readString(payload, 'id_token')
-    if (idToken !== undefined) {
+    const token = browserToken(payload, options.scopes)
+    if (readString(payload, 'id_token') !== undefined) {
       const identity = readIdentity(
-        idToken,
-        this.#endpoint.authority,
-        this.#endpoint.clientId,
+        payload,
+        options.authority,
+        options.clientId,
         session.nonce,
-        session,
+        accountBinding(session),
       )
       Object.assign(session, identity)
     }
     session.refreshToken = readString(payload, 'refresh_token') ?? session.refreshToken
     session.tokens.set(key, token)
+    this.#save(session, options.scopes)
     return tokenResult(session, token, options, false)
   }
 }

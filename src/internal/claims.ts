@@ -5,7 +5,7 @@ export function challengeClaims(claims: string | undefined): string | undefined 
   return claims?.trim() === '' ? undefined : claims
 }
 
-type ClaimValue = string | number | boolean | null | ClaimValue[] | Claims
+export type ClaimValue = string | number | boolean | null | ClaimValue[] | Claims
 
 interface Claims {
   [key: string]: ClaimValue

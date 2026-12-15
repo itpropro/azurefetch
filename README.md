@@ -340,23 +340,32 @@ Serve the app at `/callback` too. On return, `handleRedirectPromise()` checks
 state, removes OAuth response fields from the URL, exchanges the code once
 and checks the ID token's issuer, audience, timestamps and nonce. It accepts
 identity data only from the configured HTTPS token endpoint. The app can read
-`app.getActiveAccount()?.username` and `.tenantId` and resume its work.
+`app.getActiveAccount()?.username`, `.tenantId` and `.idTokenClaims`. Pass
+`{ navigateToLoginRequestUrl: true }` to `handleRedirectPromise` to restore the
+original same-origin URL before the router starts.
 
-For a popup, call `app.loginPopup({ scopes })` from a user gesture. Use a redirect
-if the browser blocks popups or the page's opener policy prevents communication.
-`acquireTokenSilent({ scopes })` and Azure SDK `getToken` never open a window.
-They rotate refresh tokens in memory. An interaction error lets the UI request
+For popup-only sign-in, register a blank callback page so a router can't erase
+the response before the opener reads it. Call `app.loginPopup({ scopes })` from
+a user gesture. Use a redirect if the browser blocks popups or the page's
+opener policy prevents communication. `acquireTokenSilent({ scopes })` and Azure
+SDK `getToken` never open a window. An interaction error lets the UI request
 sign-in or MFA. Show an error or a sign-in button if interaction fails again.
 
-The client supports one active account. Tokens last until sign-out or page reload.
-Only a pending redirect uses tab-scoped session storage. `BrowserCredential` is
-an alias for `PublicClientApplication`. `signIn` opens a popup and `signOut`
-clears the local session. Use `logoutRedirect` to sign out of Entra too.
+The client supports one active account. By default tokens stay in memory and
+only pending redirects use session storage. To keep a session across reloads,
+add `cache: { cacheLocation: 'sessionStorage' }` alongside `auth`. This makes
+the rotating refresh token readable by scripts on the same origin. On reload,
+`initialize()` requests fresh tokens and checks that the account still matches.
+`BrowserCredential` is an alias for `PublicClientApplication`. `signIn` opens a
+popup and `signOut` clears the local session. Use `logoutRedirect({ account })`
+to sign out of Entra with the account's login hint when available.
 
 Both `AzureClient` entry points can replay a request once for a Bearer
 `insufficient_claims` challenge. This uses the existing retry budget and requires
 a replayable body and a credential with `getToken`. A cross-origin API needs to
-expose `WWW-Authenticate` in its CORS response.
+expose `WWW-Authenticate` in its CORS response. If the credential can't
+satisfy the challenge, `fetch` rejects with the credential's error instead
+of returning the original 401 response.
 
 ### MSAL Node client credentials
 

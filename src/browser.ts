@@ -11,6 +11,7 @@ export type {
   SilentRequest,
   EndSessionRequest,
 } from './browser/application'
+export { BrowserCacheLocation } from './browser/session'
 export type { AccountInfo, IdTokenClaims } from './browser/identity'
 export { InteractionRequiredAuthError } from './browser/errors'
 export { AzureClient } from './internal/azure-client'

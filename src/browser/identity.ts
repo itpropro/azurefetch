@@ -1,7 +1,9 @@
-import { parseSensitiveJson, readNumber, readString } from '../internal/json'
+import type { ClaimValue } from '../internal/claims'
+import { jsonProperty, parseSensitiveJson, readNumber, readString } from '../internal/json'
 import { decodeBase64ToBytes } from '../internal/storage-encoding'
 import { sanitizeAuthorityHost } from '../internal/url'
 
+const clockSkewSeconds = 300
 const tenantPattern = /^[a-z0-9][a-z0-9.-]*$/u
 const guid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/iu
 const sharedTenants = new Set(['common', 'consumers', 'organizations'])
@@ -13,6 +15,7 @@ export interface AccountInfo {
   tenantId: string
   environment: string
   username: string
+  loginHint?: string
   name?: string
   idToken?: string
   idTokenClaims?: IdTokenClaims
@@ -70,10 +73,22 @@ function decodeSegment(encoded: string): unknown {
   )
 }
 
+export interface AccountBinding {
+  sub: string
+  iss: string
+  homeAccountId: string
+}
+
+function stringArray(claims: unknown, key: string): string[] | undefined {
+  const value = jsonProperty(claims, key)
+  return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : undefined
+}
+
 export interface Identity {
   account: AccountInfo
   idToken: string
   idTokenClaims: {
+    readonly [claim: string]: ClaimValue | undefined
     sub: string
     tid: string
     iss: string
@@ -81,6 +96,13 @@ export interface Identity {
     exp: number
     iat: number
     oid?: string
+    nonce?: string
+    nbf?: number
+    roles?: string[]
+    groups?: string[]
+    sid?: string
+    login_hint?: string
+    email?: string
     preferred_username?: string
     name?: string
   }
@@ -88,12 +110,13 @@ export interface Identity {
 
 /** Only accepts the ID token from the direct HTTPS token response (OpenID Connect Core 3.1.3.7). */
 export function readIdentity(
-  idToken: string,
+  response: unknown,
   authority: string,
   clientId: string,
   nonce: string,
-  previous?: Identity,
+  previous?: AccountBinding,
 ): Identity {
+  const idToken = readString(response, 'id_token') ?? ''
   const parts = idToken.split('.')
   const [header = '', payload = '', signature = ''] = parts
   if (
@@ -114,18 +137,20 @@ export function readIdentity(
   const sub = readString(claims, 'sub') ?? ''
   const aud = readString(claims, 'aud')
   if (
+    typeof claims !== 'object' ||
+    claims === null ||
     !tid ||
     !sub ||
     !iss ||
     aud !== clientId ||
     exp === undefined ||
     !Number.isFinite(exp) ||
-    exp <= now ||
+    exp <= now - clockSkewSeconds ||
     iat === undefined ||
     !Number.isFinite(iat) ||
-    iat > now + 60 ||
+    iat > now + clockSkewSeconds ||
     iat <= 0 ||
-    (readNumber(claims, 'nbf') ?? 0) > now + 60
+    (readNumber(claims, 'nbf') ?? 0) > now + clockSkewSeconds
   ) {
     throw new Error('Invalid Entra ID token claims')
   }
@@ -134,16 +159,21 @@ export function readIdentity(
   if ((previous === undefined || returnedNonce !== undefined) && returnedNonce !== nonce) {
     throw new Error('ID token nonce mismatch')
   }
-  if (
-    previous !== undefined &&
-    (previous.idTokenClaims.sub !== sub || previous.idTokenClaims.iss !== iss)
-  ) {
+  if (previous !== undefined && (previous.sub !== sub || previous.iss !== iss)) {
     throw new Error('Unexpected account on refresh')
   }
   const oid = readString(claims, 'oid')
   const preferred = readString(claims, 'preferred_username')
   const name = readString(claims, 'name')
   const idTokenClaims = Object.freeze({
+    ...claims,
+    nonce: returnedNonce,
+    nbf: readNumber(claims, 'nbf'),
+    roles: stringArray(claims, 'roles'),
+    groups: stringArray(claims, 'groups'),
+    login_hint: readString(claims, 'login_hint'),
+    sid: readString(claims, 'sid'),
+    email: readString(claims, 'email'),
     sub,
     tid,
     iss,
@@ -155,12 +185,18 @@ export function readIdentity(
     name,
   })
   const localAccountId = oid ?? sub
+  const info = readString(response, 'client_info') ?? ''
+  const home = info ? decodeSegment(info) : undefined
+  const uid = readString(home, 'uid') ?? ''
+  const utid = readString(home, 'utid') ?? ''
   const account = {
-    homeAccountId: `${localAccountId}.${tid}`,
+    homeAccountId:
+      uid && utid ? `${uid}.${utid}` : (previous?.homeAccountId ?? `${localAccountId}.${tid}`),
+    loginHint: idTokenClaims.login_hint,
     localAccountId,
     tenantId: tid,
     environment: new URL(authority).host,
-    username: preferred ?? readString(claims, 'email') ?? '',
+    username: preferred ?? idTokenClaims.email ?? '',
     name,
     idToken,
     idTokenClaims,

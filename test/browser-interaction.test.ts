@@ -165,6 +165,16 @@ describe('browser sign-in', () => {
     )
   })
 
+  test('allows signing in again after navigating back from the authorization page', async () => {
+    await startRedirect(options)
+    const previous = location.href
+    location.href = options.redirectUri
+    await startRedirect(options)
+    expect(new URL(location.href).searchParams.get('state')).not.toBe(
+      new URL(previous).searchParams.get('state'),
+    )
+  })
+
   test('sign-out cancels a redirect while PKCE is still being prepared', async () => {
     const pending = startRedirect(options)
     clearInteraction(options)

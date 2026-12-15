@@ -4,6 +4,7 @@ import { beforeEach, expect, expectTypeOf, test, vi } from 'vitest'
 
 import { AzureClient, InteractionRequiredAuthError, PublicClientApplication } from '../src/browser'
 import type { Configuration } from '../src/browser'
+import type { ClaimValue } from '../src/internal/claims'
 import { getBodyString, jsonResponse } from './helpers'
 
 const verifier = /^[\w-]{43}$/u
@@ -40,12 +41,14 @@ beforeEach(() => {
   page.href = auth.redirectUri
 })
 
-function encode(value: Record<string, string | number | null>): string {
+function encode(value: Record<string, ClaimValue | undefined>): string {
   return Buffer.from(JSON.stringify(value)).toString('base64url')
 }
 
 async function begin(
-  overrides: Partial<Record<'nonce' | 'tid' | 'iss' | 'aud', string>> & { exp?: number } = {},
+  overrides: Partial<Record<string, string | number | string[]>> = {},
+  response: Record<string, string | number> = {},
+  cache?: Configuration['cache'],
 ) {
   const app = await PublicClientApplication.createPublicClientApplication({ auth })
   await app.loginRedirect({ scopes, state: 'route' })
@@ -76,11 +79,13 @@ async function begin(
       expires_in: 3600,
       refresh_token: `refresh-${forms.length}`,
       id_token: idToken,
+      ...response,
     })
   })
   vi.stubGlobal('fetch', fetch)
-  const client = new PublicClientApplication({ auth })
-  return { client, fetch, forms }
+  const client = new PublicClientApplication({ auth, cache })
+  await client.initialize()
+  return { client, fetch, forms, query }
 }
 
 test('supports the MSAL Browser SPA calls and the Azure SDK TokenCredential contract', () => {
@@ -106,7 +111,7 @@ test('supports the MSAL Browser SPA calls and the Azure SDK TokenCredential cont
 })
 
 test('redeems a callback once, restores the account and renews with the latest refresh token', async () => {
-  const { client, forms, fetch } = await begin()
+  const { client, forms, fetch, query } = await begin()
   const [result, duplicate] = await Promise.all([
     client.handleRedirectPromise(),
     client.handleRedirectPromise(),
@@ -119,10 +124,14 @@ test('redeems a callback once, restores the account and renews with the latest r
     fromCache: false,
   })
   expect(fetch.mock.calls[0]?.[0]).toBe(`${auth.authority}/oauth2/v2.0/token`)
+  expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('client-request-id')).toBe(
+    query.get('client-request-id'),
+  )
   const { code_verifier: codeVerifier, ...exchange } = Object.fromEntries(forms[0] ?? [])
   expect(codeVerifier).toMatch(verifier)
   expect(exchange).toStrictEqual({
     client_id: 'app',
+    client_info: '1',
     grant_type: 'authorization_code',
     code: 'code',
     redirect_uri: auth.redirectUri,
@@ -160,6 +169,7 @@ test.each([
   { tid: 'wrong' },
   { aud: 'another-app' },
   { exp: 1 },
+  { nbf: Math.floor(Date.now() / 1000) + 600 },
 ])('rejects invalid ID token claims %o without caching the result', async (overrides) => {
   const { client } = await begin(overrides)
   await expect(client.handleRedirectPromise()).rejects.toThrow(invalidToken)
@@ -205,4 +215,126 @@ test('a late token response cannot restore a signed-out session', async () => {
     InteractionRequiredAuthError,
   )
   expect(client.getActiveAccount()).toBeNull()
+})
+
+test('permits construction before the browser environment is available', () => {
+  vi.stubGlobal('location', undefined)
+  const client = new PublicClientApplication({ auth: { clientId: auth.clientId } })
+  expect(client.getAllAccounts()).toStrictEqual([])
+})
+
+test('keeps guest account claims, granted scopes and the account logout hint', async () => {
+  const hints = {
+    roles: ['reader'],
+    groups: ['group'],
+    login_hint: 'hint',
+    sid: 'id',
+    custom: 'extra',
+  }
+  const { client } = await begin(hints, {
+    client_info: encode({ uid: 'guest', utid: 'home' }),
+    scope: 'openid profile User.Read',
+  })
+  const result = await client.handleRedirectPromise()
+  expect(result?.account.homeAccountId).toBe('guest.home')
+  expect(result?.idTokenClaims).toMatchObject(hints)
+  expect(Object.isFrozen(result?.idTokenClaims)).toBe(true)
+  expect(result?.scopes).toStrictEqual(['User.Read'])
+  expect((await client.acquireTokenSilent({ scopes })).scopes).toStrictEqual(['User.Read'])
+  await client.logoutRedirect({ account: client.getActiveAccount() })
+  expect(new URL(page.href).searchParams.get('logout_hint')).toBe('hint')
+})
+
+test('allows modest device clock skew on login and refresh', async () => {
+  const ahead = Math.floor(Date.now() / 1000) + 120
+  const { client } = await begin({ iat: ahead, nbf: ahead })
+  await client.handleRedirectPromise()
+  await expect(client.acquireTokenSilent({ scopes, forceRefresh: true })).resolves.toMatchObject({
+    accessToken: 'access-2',
+  })
+})
+
+test('falls back to a still-valid token only on transient, non-forced refresh failure', async () => {
+  const { client, fetch } = await begin({}, { refresh_in: 0 })
+  await client.handleRedirectPromise()
+  fetch.mockRejectedValueOnce(new TypeError('Network unavailable'))
+  await expect(client.acquireTokenSilent({ scopes })).resolves.toMatchObject({
+    accessToken: 'access-1',
+    fromCache: true,
+  })
+  fetch.mockResolvedValueOnce(jsonResponse({ error: 'interaction_required' }, 400))
+  await expect(client.acquireTokenSilent({ scopes })).rejects.toBeInstanceOf(
+    InteractionRequiredAuthError,
+  )
+  fetch.mockRejectedValueOnce(new TypeError('Network unavailable'))
+  await expect(client.acquireTokenSilent({ scopes, forceRefresh: true })).rejects.toThrow(
+    'Network unavailable',
+  )
+  await expect(client.getToken(scopes)).resolves.toMatchObject({ token: 'access-2' })
+})
+
+const cache = { cacheLocation: 'sessionStorage' }
+test('restores a tab with the rotated refresh token and clears it on logout', async () => {
+  const { client, forms } = await begin({}, {}, cache)
+  await client.handleRedirectPromise()
+  await client.acquireTokenSilent({ scopes, forceRefresh: true })
+  const other = await PublicClientApplication.createPublicClientApplication({
+    auth: { ...auth, clientId: 'other' },
+    cache,
+  })
+  expect(other.getActiveAccount()).toBeNull()
+  const restored = new PublicClientApplication({ auth, cache })
+  await Promise.all([restored.initialize(), restored.initialize()])
+  expect(forms).toHaveLength(3)
+  expect(forms[2]?.get('refresh_token')).toBe('refresh-2')
+  expect(restored.getActiveAccount()?.localAccountId).toBe('object')
+  await expect(restored.getToken(scopes)).resolves.toMatchObject({ token: 'access-3' })
+  await restored.signOut()
+  const next = await PublicClientApplication.createPublicClientApplication({ auth, cache })
+  expect(next.getActiveAccount()).toBeNull()
+})
+
+test('a different account cannot replace the saved session on reload', async () => {
+  const { client, fetch } = await begin({}, {}, cache)
+  const result = await client.handleRedirectPromise()
+  const changed = encode({ ...result?.idTokenClaims, sub: 'changed' })
+  fetch.mockResolvedValueOnce(
+    jsonResponse({
+      access_token: 'unexpected',
+      expires_in: 3600,
+      id_token: `${encode({ alg: 'RS256' })}.${changed}.fixture`,
+    }),
+  )
+  const next = new PublicClientApplication({ auth, cache })
+  await expect(next.initialize()).rejects.toThrow('Unexpected account')
+  expect(next.getActiveAccount()).toBeNull()
+})
+
+test('drops an expired saved grant and lets the user sign in again', async () => {
+  const { client, fetch } = await begin({}, {}, cache)
+  await client.handleRedirectPromise()
+  fetch.mockResolvedValueOnce(jsonResponse({ error: 'invalid_grant' }, 400))
+  const next = await PublicClientApplication.createPublicClientApplication({ auth, cache })
+  expect(next.getActiveAccount()).toBeNull()
+  await next.initialize()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  await next.loginRedirect({ scopes })
+  expect(new URL(page.href).pathname).toContain('/authorize')
+})
+
+test('does not fall back to expired tokens during an outage', async () => {
+  const { client, fetch } = await begin({}, { expires_in: 0 })
+  await client.handleRedirectPromise()
+  fetch.mockResolvedValueOnce(jsonResponse({ error: 'temporarily_unavailable' }, 503))
+  await expect(client.acquireTokenSilent({ scopes })).rejects.toMatchObject({ status: 503 })
+})
+
+test('keeps tokens in memory by default and restores the requested local route on demand', async () => {
+  page.href = 'https://spa.example/work?filter=recent#item'
+  const { client, fetch } = await begin()
+  await client.handleRedirectPromise({ navigateToLoginRequestUrl: true })
+  expect(page.href).toBe('https://spa.example/work?filter=recent#item')
+  const next = await PublicClientApplication.createPublicClientApplication({ auth, cache })
+  expect(next.getActiveAccount()).toBeNull()
+  expect(fetch).toHaveBeenCalledOnce()
 })
