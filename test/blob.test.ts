@@ -241,6 +241,15 @@ describe('BlockBlobClient', () => {
     })
   })
 
+  test('releases the body of a missing blob mapped to a delete result', async () => {
+    const response = textResponse('missing', 404)
+    const blob = new BlockBlobClient(`${accountUrl}/container/a`, undefined, {
+      fetch: async () => response,
+    })
+    await blob.deleteIfExists()
+    expect(response.bodyUsed).toBe(true)
+  })
+
   test('reports failed requests with status and service error code', async () => {
     const fetcher = createFetchMock([
       () =>
@@ -429,7 +438,9 @@ describe('BlobBatchClient.deleteBlobs', () => {
         })
       },
     ])
-    const credential = { getAuthorizationHeader: async () => 'Bearer batch-token' }
+    const credential = {
+      getAuthorizationHeader: vi.fn<() => Promise<string>>(async () => 'Bearer batch-token'),
+    }
     const client = new BlobServiceClient(accountUrl, credential, { fetch: fetcher })
 
     const response = await client
@@ -451,8 +462,38 @@ describe('BlobBatchClient.deleteBlobs', () => {
     for (const [index, path] of ['/container/one.txt', '/container/two.txt'].entries()) {
       expect(body).toContain(`Content-ID: ${index}\r\n\r\nDELETE ${path} HTTP/1.1\r\n`)
     }
+    expect(credential.getAuthorizationHeader).toHaveBeenCalledTimes(1)
+    expect(new Headers(request?.init.headers).get('authorization')).toBe('Bearer batch-token')
     expect(body.match(/authorization: Bearer batch-token/gu)).toHaveLength(2)
     expect(body.match(/x-ms-delete-snapshots: include/gu)).toHaveLength(2)
+  })
+
+  test('signs the envelope and each blob path separately with Shared Key', async () => {
+    const signatures = new Set<string>()
+    const fetch = createFetchMock([
+      (_url, init) => {
+        const header = new Headers(init.headers).get('authorization')
+        if (header !== null) {
+          signatures.add(header)
+        }
+        for (const line of getBodyString(init.body).split('\r\n')) {
+          if (line.startsWith('authorization: ')) {
+            signatures.add(line.slice('authorization: '.length))
+          }
+        }
+        return textResponse('', 400, 'Bad Request')
+      },
+    ])
+    const credential = new StorageSharedKeyCredential('myaccount', accountKey)
+    const batch = new BlobServiceClient(accountUrl, credential, { fetch }).getBlobBatchClient()
+
+    await expect(
+      batch.deleteBlobs([`${accountUrl}/container/a`, `${accountUrl}/container/b`]),
+    ).rejects.toThrow('400')
+    expect(signatures.size).toBe(3)
+    for (const signature of signatures) {
+      expect(signature.startsWith('SharedKey myaccount:')).toBe(true)
+    }
   })
 
   test.each([

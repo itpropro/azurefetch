@@ -1,13 +1,13 @@
 import { AzureRequestError } from '../azure-request-error'
 import { StorageSharedKeyCredential } from '../storage-shared-key-credential'
 import {
+  defaultFetch,
   getAuthorizationHeader,
   sendWithRetry,
   storageOAuthScope,
   validatedUrl,
 } from './request-core'
 import type { AzureRequestCredential, RetryOptions } from './request-core'
-import { defaultFetch } from './runtime'
 import { encodeUtf8 } from './storage-encoding'
 import { getAccountNameFromUrl } from './storage-url'
 import { parseConnectionString } from './text'
@@ -26,6 +26,8 @@ export interface StorageRequestInit {
   query?: Partial<Record<string, string>>
   headers?: HeadersInit
   body?: BodyInit
+  /** One non-success status handled by the operation, such as a missing entity. */
+  allowStatus?: number
 }
 
 interface SignableRequest {
@@ -65,16 +67,17 @@ export class StorageTransport {
 
   public constructor(
     credential: StorageCredential | undefined,
-    options: StorageClientOptions = {},
-    protocol: StorageProtocol = blobProtocol,
+    options: StorageClientOptions | undefined,
+    protocol: StorageProtocol,
   ) {
     this.credential = credential
-    this.fetcher = options.fetch ?? defaultFetch
-    this.retryOptions = options.retryOptions
+    this.fetcher = options?.fetch ?? defaultFetch
+    this.retryOptions = options?.retryOptions
     this.protocol = protocol
   }
 
   public async send(
+    operation: string,
     method: string,
     target: string,
     init: StorageRequestInit = {},
@@ -96,11 +99,19 @@ export class StorageTransport {
     await this.authorize(method, url, headers)
 
     const requestUrl = validatedUrl(url, { method, headers })
-    return await sendWithRetry(
+    const response = await sendWithRetry(
       async () =>
         await this.fetcher(requestUrl, { method, headers, body: init.body, redirect: 'manual' }),
       { ...this.retryOptions, body: init.body },
     )
+    if (!response.ok) {
+      // Storage errors use the status and headers only. Keep the service error if disposal fails.
+      await response.body?.cancel().catch(() => null)
+      if (response.status !== init.allowStatus) {
+        throw storageRequestError(operation, response)
+      }
+    }
+    return response
   }
 
   /** Sets the Authorization header when the client has a credential; SAS URLs carry their own. */
@@ -111,10 +122,17 @@ export class StorageTransport {
         await this.protocol.sign({ method, url, headers }, this.credential),
       )
     } else if (this.credential !== undefined) {
-      requireHttpsUrl(url.href, 'Storage request URL')
-      headers.set('Authorization', await getAuthorizationHeader(this.credential, storageOAuthScope))
+      headers.set('Authorization', await storageAuthorization(this.credential, url))
     }
   }
+}
+
+export async function storageAuthorization(
+  credential: AzureRequestCredential,
+  url: URL,
+): Promise<string> {
+  requireHttpsUrl(url.href, 'Storage request URL')
+  return await getAuthorizationHeader(credential, storageOAuthScope)
 }
 
 /** Parses an account key or SAS connection string into a service URL and its credential. */

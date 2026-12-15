@@ -3,6 +3,7 @@ import type { AzureRequestInit, AzureRequestOverrides } from './client'
 import { AzureFetchError } from './errors'
 import {
   jsonProperty,
+  parseSensitiveJson,
   readBoolean,
   readNumber,
   readString,
@@ -203,10 +204,7 @@ export class KeyVaultSecretClient {
         const nextLink = readString(payload, 'nextLink')
         const continuationToken = nextLink === '' ? undefined : nextLink
         return {
-          page: {
-            value: Array.isArray(items) ? items.map((item) => parse(item)) : [],
-            continuationToken,
-          },
+          value: Array.isArray(items) ? items.map((item) => parse(item)) : [],
           continuationToken,
         }
       }, settings.continuationToken),
@@ -274,16 +272,13 @@ export class KeyVaultSecretClient {
       return undefined
     }
 
-    // Body failures such as cancellation or a reset connection must reach the caller.
-    const text = await response.text()
-    try {
-      return JSON.parse(text)
-    } catch {
-      // The parser error can quote the body, which may contain a secret value.
-      throw new AzureFetchError(
-        `${method} ${url.toString()} returned a response that is not valid JSON`,
-      )
-    }
+    return parseSensitiveJson(
+      await response.text(),
+      () =>
+        new AzureFetchError(
+          `${method} ${url.toString()} returned a response that is not valid JSON`,
+        ),
+    )
   }
 }
 

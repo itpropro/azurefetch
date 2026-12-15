@@ -234,6 +234,22 @@ describe('ClientSecretCredential', () => {
       expect(requests).toHaveLength(2)
     })
 
+    test('a failed challenge keeps an in-flight ordinary request in the cache', async () => {
+      vi.useFakeTimers()
+      const { fetch } = tokenEndpoint(1000)
+      const credential = new ClientSecretCredential('home', 'client', 'secret', { fetch })
+      const ordinary = credential.getToken(scope)
+      fetch.mockResolvedValueOnce(jsonResponse({ error: 'invalid_grant' }, 400))
+
+      await expect(credential.getToken(scope, { claims })).rejects.toBeInstanceOf(TokenRequestError)
+      const waiting = credential.getToken(scope)
+      await vi.advanceTimersByTimeAsync(1000)
+
+      await expect(ordinary).resolves.toMatchObject({ token: 'token-1' })
+      await expect(waiting).resolves.toMatchObject({ token: 'token-1' })
+      expect(fetch).toHaveBeenCalledTimes(2)
+    })
+
     test('bypasses the failed-refresh wait for claims and never falls back for them', async () => {
       vi.useFakeTimers({ now: 0 })
       const fetch = createFetchMock([
@@ -269,6 +285,27 @@ describe('ClientSecretCredential', () => {
         credential.getToken(scope, { abortSignal: AbortSignal.abort(reason) }),
       ).rejects.toBe(reason)
       expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
+    test('a cancellation during fetch startup keeps the previous cached token', async () => {
+      vi.useFakeTimers()
+      const controller = new AbortController()
+      const reason = new Error('cancelled')
+      const fetch = createFetchMock([
+        () => jsonResponse({ access_token: 'cached', expires_in: 3600 }),
+        () => {
+          controller.abort(reason)
+          return jsonResponse({ access_token: 'cancelled', expires_in: 3600 })
+        },
+      ])
+      const credential = new ClientSecretCredential('home', 'client', 'secret', { fetch })
+      await credential.getToken(scope)
+
+      await expect(
+        credential.getToken(scope, { claims, abortSignal: controller.signal }),
+      ).rejects.toBe(reason)
+      await vi.runAllTimersAsync()
+      await expect(credential.getToken(scope)).resolves.toMatchObject({ token: 'cached' })
     })
 
     test('rejects only the caller that aborts a shared request', async () => {

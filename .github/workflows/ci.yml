@@ -34,7 +34,7 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
-      - name: Check formatting, lint, types, tests, build and edge smoke test
+      - name: Check formatting, lint, types, tests, build, edge compatibility and bundle sizes
         run: bun run check
 
   storage-integration:

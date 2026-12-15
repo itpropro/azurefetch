@@ -76,18 +76,20 @@ describe('blob helpers', () => {
 })
 
 describe('table helpers', () => {
-  test('getEntity sends an authorized OData request', async () => {
+  test('getEntity normalizes the table URL and sends an authorized OData request', async () => {
     const fetcher = createFetchMock([
       (url, init) => {
         const headers = new Headers(init.headers)
-        expect(new URL(url).pathname).toBe("/mytable(PartitionKey='pk',RowKey='rk')")
+        expect(url).toBe(`${tableUrl}(PartitionKey='pk',RowKey='rk')?timeout=10`)
         expect(headers.get('Authorization')).toBe('Bearer test')
         expect(headers.get('Accept')).toBe('application/json;odata=minimalmetadata')
         return jsonResponse({ 'odata.etag': etag, PartitionKey: 'pk', RowKey: 'rk', value: 'item' })
       },
     ])
 
-    await expect(getEntity(bearerClient(fetcher), tableUrl, 'pk', 'rk')).resolves.toStrictEqual({
+    await expect(
+      getEntity(bearerClient(fetcher), `${tableUrl}/?timeout=10`, 'pk', 'rk'),
+    ).resolves.toStrictEqual({
       entity: { value: 'item', partitionKey: 'pk', rowKey: 'rk', etag },
     })
   })

@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises'
 
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { ConfidentialClientApplication } from '../src/confidential-client-application'
 import { createClientAssertion, loadClientCertificate } from '../src/internal/client-certificate'
+import { createFetchMock, getBodyString, jsonResponse } from './helpers'
 
 const password = ' fixture password '
 const audience = 'https://login.microsoftonline.com/tenant/oauth2/v2.0/token'
@@ -82,6 +84,38 @@ describe('client certificate assertions', () => {
     const assertion = await createClientAssertion(certificate, { clientId: 'client-id', audience })
 
     await expect(verifyAssertion(assertion, pem)).resolves.toBe(true)
+  })
+
+  test('signs MSAL client credentials with a separate PEM key and SHA-256 thumbprint', async () => {
+    const certificate = new X509Certificate(pkcs8)
+    const privateKey = pkcs8.replaceAll(certificateBlocks, '')
+    const client = new ConfidentialClientApplication({
+      auth: {
+        clientId: 'app',
+        authority: 'https://login.microsoftonline.com/tenant',
+        clientCertificate: {
+          privateKey,
+          thumbprintSha256: certificate.fingerprint256.replaceAll(':', ''),
+        },
+      },
+    })
+    let assertion = ''
+    vi.stubGlobal(
+      'fetch',
+      createFetchMock([
+        (_url, init) => {
+          assertion = new URLSearchParams(getBodyString(init.body)).get('client_assertion') ?? ''
+          return jsonResponse({ access_token: 'application', expires_in: 3600 })
+        },
+      ]),
+    )
+    await client.acquireTokenByClientCredential({
+      scopes: ['https://graph.microsoft.com/.default'],
+    })
+    expect(decodeAssertion(assertion).header['x5t#S256']).toBe(
+      createHash('sha256').update(certificate.raw).digest('base64url'),
+    )
+    await expect(verifyAssertion(assertion, pkcs8)).resolves.toBe(true)
   })
 
   test('signs without process or Buffer on the global object', async () => {

@@ -4,6 +4,7 @@ import { listNames } from './internal/blob-listing'
 import type { ListOptions } from './internal/paging'
 import {
   StorageTransport,
+  blobProtocol,
   parseStorageConnectionString,
   storageAccountName,
   storageServiceVersion,
@@ -47,7 +48,7 @@ export class BlobServiceClient {
 
     this.credential = credential
     this.options = options
-    this.transport = new StorageTransport(credential, options)
+    this.transport = new StorageTransport(credential, options, blobProtocol)
   }
 
   public static fromConnectionString(
@@ -124,7 +125,10 @@ export class BlobServiceClient {
       {},
       options,
     )) {
-      yield { segment: { containerItems: names.map((name) => ({ name })) }, continuationToken }
+      yield {
+        segment: { containerItems: names.map((name) => ({ name })) },
+        continuationToken: continuationToken ?? '',
+      }
     }
   }
 }

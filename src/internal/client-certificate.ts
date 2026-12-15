@@ -24,6 +24,7 @@ interface PemBlock {
 }
 
 const pemBlocks = /-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----/gu
+const sha256Hex = /^[a-f\d]{64}$/iu
 const whitespace = /\s/gu
 const base64Padding = /=+$/u
 // PrivateKeyInfo version 0 and the rsaEncryption algorithm, which precede a PKCS#1 key in PKCS#8.
@@ -37,6 +38,7 @@ const assertionLifetimeSeconds = 600
 export async function loadClientCertificate(
   pem: string,
   password?: string,
+  thumbprintSha256?: string,
 ): Promise<ClientCertificate> {
   const blocks = Array.from(pem.matchAll(pemBlocks), ([text, label = '', body = '']): PemBlock => ({
     text,
@@ -47,7 +49,7 @@ export async function loadClientCertificate(
     .filter(({ label }) => label === 'CERTIFICATE')
     .map(({ body }) => body.replaceAll(whitespace, ''))
   const [certificate] = chain
-  if (certificate === undefined) {
+  if (certificate === undefined && thumbprintSha256 === undefined) {
     throw new Error('The file at the specified path does not contain a PEM-encoded certificate.')
   }
 
@@ -56,7 +58,7 @@ export async function loadClientCertificate(
     throw new Error('The file at the specified path does not contain a PEM-encoded private key.')
   }
 
-  const digest = await crypto.subtle.digest('SHA-256', decodeBase64ToBytes(certificate))
+  const thumbprint = await certificateThumbprint(certificate, thumbprintSha256)
   const keyBytes = await readPkcs8(key, password)
   try {
     const privateKey = await crypto.subtle.importKey(
@@ -66,10 +68,25 @@ export async function loadClientCertificate(
       false,
       ['sign'],
     )
-    return { thumbprint: encodeBase64Url(digest), chain, privateKey }
+    return { thumbprint, chain, privateKey }
   } finally {
     keyBytes.fill(0)
   }
+}
+
+async function certificateThumbprint(certificate?: string, hex?: string): Promise<string> {
+  if (hex !== undefined) {
+    if (!sha256Hex.test(hex)) {
+      throw new TypeError('thumbprintSha256 must contain 64 hexadecimal digits')
+    }
+    const bytes = Uint8Array.from({ length: 32 }, (_, i) =>
+      Number.parseInt(hex.slice(2 * i, 2 * i + 2), 16),
+    )
+    return encodeBase64Url(bytes)
+  }
+  return encodeBase64Url(
+    await crypto.subtle.digest('SHA-256', decodeBase64ToBytes(certificate ?? '')),
+  )
 }
 
 /** Signs a PS256 client assertion that is valid for 10 minutes. */

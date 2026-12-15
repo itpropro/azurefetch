@@ -1,36 +1,36 @@
-import type { AbortSignalLike, AccessToken } from '../types'
+import type { AbortSignalLike, AccessToken, GetTokenOptions } from '../types'
+import { challengeClaims } from './token-options'
+import { abortReason, waitForToken } from './token-wait'
 
 const refreshSkewMs = 300_000
 const failedRefreshCooldownMs = 30_000
-const aborted = Symbol('aborted')
 
-export interface CachedTokenRequest<Challenge> {
-  abortSignal?: AbortSignalLike
-  /** A claims challenge always sends its own request and never falls back to the cached token. */
-  challenge?: Challenge
+interface TokenEntry {
+  cached?: AccessToken
+  pending?: Acquisition
+  callers: number
+  started: number
+  cachedOrder: number
+  retryAfterTimestamp: number
 }
 
-export type LoadToken<Challenge> = (
-  signal: AbortSignal,
-  challenge?: Challenge,
-) => Promise<AccessToken>
+export type TokenCache = Map<string, TokenEntry>
 
-export function formatAuthorizationHeader(token: AccessToken): string {
-  return `${token.tokenType ?? 'Bearer'} ${token.token}`
+interface TokenResult {
+  token: AccessToken
+  fromCache: boolean
 }
 
-export function abortReason(signal: AbortSignalLike): unknown {
-  return signal.reason ?? new DOMException('This operation was aborted', 'AbortError')
-}
+type LoadToken = (signal: AbortSignal, claims?: string) => Promise<AccessToken>
 
 /** One token request that callers join; it is cancelled once every waiting caller has aborted. */
 class Acquisition {
   readonly #controller = new AbortController()
-  readonly #promise: Promise<AccessToken>
+  readonly #promise: Promise<TokenResult>
   #settled = false
   #waiters = 0
 
-  public constructor(load: (signal: AbortSignal) => Promise<AccessToken>) {
+  public constructor(load: (signal: AbortSignal) => Promise<TokenResult>) {
     this.#promise = this.#run(load)
   }
 
@@ -38,31 +38,17 @@ class Acquisition {
     return !this.#settled && !this.#controller.signal.aborted
   }
 
-  public async join(signal: AbortSignalLike | undefined): Promise<AccessToken> {
+  public async join(signal: AbortSignalLike | undefined): Promise<TokenResult> {
     this.#waiters += 1
-    if (signal === undefined) {
-      return await this.#promise
-    }
-
-    const abort = listenForAbort(signal, () => {
+    return await waitForToken(this.#promise, signal, () => {
       this.#waiters -= 1
       if (this.#waiters === 0) {
         this.#controller.abort()
       }
     })
-    try {
-      const result = await Promise.race([this.#promise, abort.promise])
-      if (result === aborted) {
-        throw abortReason(signal)
-      }
-
-      return result
-    } finally {
-      abort.remove()
-    }
   }
 
-  async #run(load: (signal: AbortSignal) => Promise<AccessToken>): Promise<AccessToken> {
+  async #run(load: (signal: AbortSignal) => Promise<TokenResult>): Promise<TokenResult> {
     try {
       return await load(this.#controller.signal)
     } finally {
@@ -72,91 +58,97 @@ class Acquisition {
 }
 
 /**
- * Reuses a token until it is due for refresh and shares one request between concurrent callers.
- * A failed refresh keeps an unexpired token and waits 30 s before trying again. Cancellation only
- * rejects the aborting caller.
+ * Keep only the token and live requests for each key. The loader belongs to this call so a
+ * later refresh uses its own tenant and environment, even when two calls share a cache key.
  */
-export function cacheToken<Challenge>(
-  loadToken: LoadToken<Challenge>,
-): (request?: CachedTokenRequest<Challenge>) => Promise<AccessToken> {
-  let cached: AccessToken | undefined
-  let cachedOrder = 0
-  let started = 0
-  let retryAfterTimestamp = 0
-  let pending: Acquisition | undefined
-
-  const acquire = (challenge: Challenge | undefined): Acquisition => {
-    started += 1
-    const order = started
-    return new Acquisition(async (signal) => {
-      let token: AccessToken
-      try {
-        token = await loadToken(signal, challenge)
-      } catch (error) {
-        if (
-          challenge !== undefined ||
-          signal.aborted ||
-          cached === undefined ||
-          Date.now() >= cached.expiresOnTimestamp
-        ) {
-          throw error
-        }
-
-        retryAfterTimestamp = Date.now() + failedRefreshCooldownMs
-        return cached
-      }
-
-      // A refresh that started before the cached token, such as a claims result, must not replace it.
-      if (order > cachedOrder) {
-        cached = token
-        cachedOrder = order
-        retryAfterTimestamp = 0
-      }
-      return token
-    })
+export async function getCachedToken(
+  cache: TokenCache,
+  key: string,
+  {
+    abortSignal,
+    claims,
+    skipCache,
+  }: Pick<GetTokenOptions, 'abortSignal' | 'claims'> & { skipCache?: boolean },
+  load: LoadToken,
+): Promise<TokenResult> {
+  if (abortSignal?.aborted === true) {
+    throw abortReason(abortSignal)
   }
 
-  return async ({ abortSignal, challenge } = {}) => {
-    if (abortSignal?.aborted === true) {
-      throw abortReason(abortSignal)
-    }
+  let entry = cache.get(key)
+  if (entry === undefined) {
+    entry = { callers: 0, started: 0, cachedOrder: 0, retryAfterTimestamp: 0 }
+    cache.set(key, entry)
+  }
 
-    if (challenge !== undefined) {
-      return await acquire(challenge).join(abortSignal)
-    }
+  const challenge = challengeClaims(claims)
+  const force = skipCache === true || challenge !== undefined
+  if (!force && entry.cached !== undefined && isUsable(entry.cached, entry.retryAfterTimestamp)) {
+    return { token: entry.cached, fromCache: true }
+  }
 
-    if (cached !== undefined && isUsable(cached, retryAfterTimestamp)) {
-      return cached
+  let request = force ? undefined : entry.pending
+  if (request?.isJoinable() !== true) {
+    request = acquire(entry, load, challenge, force)
+    if (!force) {
+      entry.pending = request
     }
+  }
 
-    if (pending?.isJoinable() !== true) {
-      pending = acquire(undefined)
+  entry.callers += 1
+  try {
+    return await request.join(abortSignal)
+  } finally {
+    if (entry.pending === request && !request.isJoinable()) {
+      entry.pending = undefined
     }
-    return await pending.join(abortSignal)
+    entry.callers -= 1
+    // A concurrent challenge or a replacement for a cancelled request may still fill this key.
+    if (
+      entry.callers === 0 &&
+      (entry.cached === undefined || Date.now() >= entry.cached.expiresOnTimestamp)
+    ) {
+      cache.delete(key)
+    }
   }
 }
 
-function listenForAbort(
-  signal: AbortSignalLike,
-  onAbort: () => void,
-): { promise: Promise<typeof aborted>; remove: () => void } {
-  let listener: (() => void) | undefined
-  const promise = new Promise<typeof aborted>((resolve) => {
-    listener = () => {
-      onAbort()
-      resolve(aborted)
-    }
-    signal.addEventListener('abort', listener)
-  })
-
-  return {
-    promise,
-    remove: () => {
-      if (listener !== undefined) {
-        signal.removeEventListener('abort', listener)
+function acquire(
+  entry: TokenEntry,
+  load: LoadToken,
+  claims: string | undefined,
+  force: boolean,
+): Acquisition {
+  entry.started += 1
+  const order = entry.started
+  return new Acquisition(async (signal) => {
+    let token: AccessToken
+    try {
+      token = await load(signal, claims)
+      signal.throwIfAborted()
+    } catch (error) {
+      if (
+        force ||
+        signal.aborted ||
+        entry.cached === undefined ||
+        Date.now() >= entry.cached.expiresOnTimestamp
+      ) {
+        throw error
       }
-    },
-  }
+      if (order > entry.cachedOrder) {
+        entry.retryAfterTimestamp = Date.now() + failedRefreshCooldownMs
+      }
+      return { token: entry.cached, fromCache: true }
+    }
+
+    // A refresh that started before the cached token, such as a claims result, must not replace it.
+    if (order > entry.cachedOrder) {
+      entry.cached = token
+      entry.cachedOrder = order
+      entry.retryAfterTimestamp = 0
+    }
+    return { token, fromCache: false }
+  })
 }
 
 function isUsable(token: AccessToken, retryAfterTimestamp: number): boolean {

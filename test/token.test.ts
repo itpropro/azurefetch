@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { cacheToken } from '../src/internal/token'
+import { getCachedToken } from '../src/internal/token'
+import type { TokenCache } from '../src/internal/token'
 import type { AccessToken } from '../src/types'
+
+function cachedLoader(load: () => Promise<AccessToken>, cache: TokenCache = new Map()) {
+  return async () => (await getCachedToken(cache, 'scope', {}, load)).token
+}
 
 function tokenLoader(lifetimeMs: number, refreshInMs?: number) {
   let count = 0
@@ -25,14 +30,14 @@ function failsAfter(durationMs: number, error: Error): () => Promise<AccessToken
   }
 }
 
-describe('cacheToken', () => {
+describe('getCachedToken', () => {
   afterEach(() => {
     vi.useRealTimers()
   })
 
   test('reuses a token until five minutes before it expires', async () => {
     vi.useFakeTimers({ now: 0 })
-    const getToken = cacheToken(tokenLoader(600_000))
+    const getToken = cachedLoader(tokenLoader(600_000))
 
     expect((await getToken()).token).toBe('token-1')
     vi.setSystemTime(299_999)
@@ -43,7 +48,7 @@ describe('cacheToken', () => {
 
   test('refreshes at refreshAfterTimestamp even when the token is far from expiry', async () => {
     vi.useFakeTimers({ now: 0 })
-    const getToken = cacheToken(tokenLoader(3_600_000, 60_000))
+    const getToken = cachedLoader(tokenLoader(3_600_000, 60_000))
 
     expect((await getToken()).token).toBe('token-1')
     vi.setSystemTime(60_000)
@@ -52,7 +57,7 @@ describe('cacheToken', () => {
 
   test('shares one request between concurrent callers', async () => {
     const loadToken = tokenLoader(600_000)
-    const getToken = cacheToken(loadToken)
+    const getToken = cachedLoader(loadToken)
 
     const tokens = await Promise.all([getToken(), getToken()])
 
@@ -60,12 +65,14 @@ describe('cacheToken', () => {
     expect(loadToken).toHaveBeenCalledTimes(1)
   })
 
-  test('requests a new token after a failed request', async () => {
+  test('drops a failed key so a later request can acquire a token', async () => {
+    const cache: TokenCache = new Map()
     const loadToken = tokenLoader(600_000)
     loadToken.mockRejectedValueOnce(new Error('first failure'))
-    const getToken = cacheToken(loadToken)
+    const getToken = cachedLoader(loadToken, cache)
 
     await expect(getToken()).rejects.toThrow('first failure')
+    expect(cache.size).toBe(0)
     await expect(getToken()).resolves.toMatchObject({ token: 'token-1' })
   })
 
@@ -75,7 +82,7 @@ describe('cacheToken', () => {
     test('returns the unexpired token to every waiting caller', async () => {
       vi.useFakeTimers({ now: 0 })
       const loadToken = tokenLoader(600_000)
-      const getToken = cacheToken(loadToken)
+      const getToken = cachedLoader(loadToken)
       await getToken()
       loadToken.mockImplementationOnce(failsAfter(1000, refreshFailure))
 
@@ -90,7 +97,7 @@ describe('cacheToken', () => {
     test('returns the unexpired token after a refresh that refreshAfterTimestamp triggered', async () => {
       vi.useFakeTimers({ now: 0 })
       const loadToken = tokenLoader(3_600_000, 60_000)
-      const getToken = cacheToken(loadToken)
+      const getToken = cachedLoader(loadToken)
       await getToken()
       loadToken.mockRejectedValueOnce(refreshFailure)
 
@@ -101,7 +108,7 @@ describe('cacheToken', () => {
     test('waits 30 s from the failure before refreshing again', async () => {
       vi.useFakeTimers({ now: 0 })
       const loadToken = tokenLoader(600_000)
-      const getToken = cacheToken(loadToken)
+      const getToken = cachedLoader(loadToken)
       await getToken()
       loadToken.mockRejectedValueOnce(refreshFailure)
       vi.setSystemTime(300_000)
@@ -122,8 +129,9 @@ describe('cacheToken', () => {
 
     test('refreshes at expiry during the wait and rejects when that refresh fails', async () => {
       vi.useFakeTimers({ now: 0 })
+      const cache: TokenCache = new Map()
       const loadToken = tokenLoader(600_000)
-      const getToken = cacheToken(loadToken)
+      const getToken = cachedLoader(loadToken, cache)
       await getToken()
       loadToken.mockRejectedValueOnce(refreshFailure)
       vi.setSystemTime(590_000)
@@ -133,12 +141,13 @@ describe('cacheToken', () => {
       vi.setSystemTime(600_000)
       await expect(getToken()).rejects.toBe(refreshFailure)
       expect(loadToken).toHaveBeenCalledTimes(3)
+      expect(cache.size).toBe(0)
     })
 
     test('rejects every waiting caller when the token expires before the refresh fails', async () => {
       vi.useFakeTimers({ now: 0 })
       const loadToken = tokenLoader(600_000)
-      const getToken = cacheToken(loadToken)
+      const getToken = cachedLoader(loadToken)
       await getToken()
       loadToken.mockImplementationOnce(failsAfter(10_000, refreshFailure))
 

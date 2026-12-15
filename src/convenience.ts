@@ -1,8 +1,10 @@
 import { BlockBlobClient } from './block-blob-client'
 import type { AzureClient } from './client'
 import type { ListOptions } from './internal/paging'
+import { StorageTransport, tableProtocol } from './internal/storage-request'
 import type { StorageClientOptions } from './internal/storage-request'
 import type { TableEntity, TableEntityResult } from './internal/table-entity'
+import { parseTableUrl, readEntity } from './internal/table-requests'
 import { TableClient } from './table-client'
 import type {
   TableEntityQueryOptions,
@@ -75,8 +77,9 @@ export async function getEntity(
   partitionKey: string,
   rowKey: string,
 ): Promise<TableGetEntityResponse> {
-  const table = new TableClient(tableUrl, undefined, through(client))
-  return { entity: await table.getEntity(partitionKey, rowKey) }
+  const { url } = parseTableUrl(tableUrl)
+  const transport = new StorageTransport(undefined, through(client), tableProtocol)
+  return { entity: await readEntity(transport, url, partitionKey, rowKey) }
 }
 
 export async function upsertEntity(

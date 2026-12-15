@@ -191,7 +191,7 @@ export class AppConfigurationClient {
             ? undefined
             : (new URL(nextLink, this.url).searchParams.get('after') ?? undefined)
         const value = Array.isArray(items) ? items.map((item) => this.parseSetting(item)) : []
-        return { page: { value, continuationToken }, continuationToken }
+        return { value, continuationToken }
       }, settings.continuationToken),
     )
   }

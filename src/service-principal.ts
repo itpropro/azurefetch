@@ -1,9 +1,7 @@
-import { fetchJson, normalizeToken } from './internal/oauth'
+import { normalizeToken, postTokenForm, tokenEndpoint } from './internal/oauth'
 import { resolveRequiredScopes } from './internal/request-core'
 import type { RetryOptions } from './internal/request-core'
-import { defaultFetch } from './internal/runtime'
 import { requireTenantId, tokenRequestClaims } from './internal/token-options'
-import { sanitizeAuthorityHost } from './internal/url'
 import { TokenRequestError } from './token-request-error'
 import type { AccessToken } from './types'
 
@@ -34,29 +32,22 @@ export async function getServicePrincipalToken(
 
   const validatedTenant = requireTenantId(tenantId)
   const scopes = resolveRequiredScopes(options.scope)
-  const claims = tokenRequestClaims(options.claims, options.enableCae)
-  const authorityHost = sanitizeAuthorityHost(
-    options.authorityHost ?? 'https://login.microsoftonline.com',
+  const claims = tokenRequestClaims(
+    options.claims,
+    options.enableCae === true ? ['cp1'] : undefined,
   )
+  const url = tokenEndpoint(validatedTenant, options.authorityHost)
   abortSignal?.throwIfAborted()
 
   let payload: unknown
   try {
-    payload = await fetchJson(
-      `${authorityHost}/${validatedTenant}/oauth2/v2.0/token`,
-      {
-        method: 'POST',
-        body: new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
-          grant_type: 'client_credentials',
-          scope: scopes.join(' '),
-          ...(claims === undefined ? {} : { claims }),
-        }),
-        signal: abortSignal,
-      },
-      options.fetch ?? defaultFetch,
-      options.retryOptions,
+    payload = await postTokenForm(
+      url,
+      { client_id: clientId, client_secret: clientSecret, grant_type: 'client_credentials' },
+      scopes,
+      options,
+      abortSignal,
+      claims,
     )
   } catch (error) {
     abortSignal?.throwIfAborted()

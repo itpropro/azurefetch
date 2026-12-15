@@ -62,3 +62,10 @@ export type {
   TableEntityPage,
   TableGetEntityResponse,
 } from './convenience'
+export { ConfidentialClientApplication } from './confidential-client-application'
+export type {
+  AuthenticationResult,
+  ClientCredentialRequest,
+  Configuration,
+  IConfidentialClientApplication,
+} from './confidential-client-application'

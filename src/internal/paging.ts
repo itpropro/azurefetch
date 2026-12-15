@@ -11,34 +11,51 @@ export interface PagedAsyncIterableIterator<T, TPage> extends AsyncIterable<T> {
   byPage: (settings?: PageSettings) => AsyncIterable<TPage>
 }
 
-export interface Page<T> {
-  page: T
-  continuationToken?: string
-}
-
-/** Requests one page per iteration step and stops when a page has no continuation token. */
-export function paginate<T>(
-  fetchPage: (continuationToken: string | undefined) => Promise<Page<T>>,
+/**
+ * Queue overlapping reads on one cursor. A failed page leaves the cursor available to retry.
+ * An async generator would close permanently on rejection or early exit.
+ */
+export function paginate<T extends PageSettings>(
+  fetchPage: (continuationToken: string | undefined) => Promise<T>,
   continuationToken?: string,
 ): AsyncIterableIterator<T> {
   let next = continuationToken
   let done = false
+  let pending: Promise<IteratorResult<T>> | undefined
 
-  const iterator: AsyncIterableIterator<T> = {
-    [Symbol.asyncIterator]: () => iterator,
-    next: async () => {
-      if (done) {
-        return { done: true, value: undefined }
-      }
+  async function read(
+    previous: Promise<IteratorResult<T>> | undefined,
+  ): Promise<IteratorResult<T>> {
+    if (previous !== undefined) {
+      // Only the caller who requested the failed page receives its error.
+      await previous.catch(() => null)
+    }
+    if (done) {
+      return { done: true, value: undefined }
+    }
 
-      const result = await fetchPage(next)
-      next = result.continuationToken
-      done = next === undefined
-      return { done: false, value: result.page }
-    },
+    const page = await fetchPage(next)
+    next = page.continuationToken
+    done = next === undefined
+    return { done: false, value: page }
   }
 
-  return iterator
+  return {
+    [Symbol.asyncIterator]() {
+      return this
+    },
+    async next() {
+      const result = read(pending)
+      pending = result
+      try {
+        return await result
+      } finally {
+        if (pending === result) {
+          pending = undefined
+        }
+      }
+    },
+  }
 }
 
 /** Adds item iteration on top of a page iterator. */

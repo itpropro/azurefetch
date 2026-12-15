@@ -1,6 +1,7 @@
-const textEncoder = new TextEncoder()
+let textEncoder: TextEncoder | undefined
 
 export function encodeUtf8(value: string): Uint8Array<ArrayBuffer> {
+  textEncoder ??= new TextEncoder()
   return textEncoder.encode(value)
 }
 

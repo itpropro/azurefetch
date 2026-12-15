@@ -230,6 +230,38 @@ describe('AppConfigurationClient', () => {
     expect(settings.map(({ key }) => key)).toStrictEqual(['one', 'two'])
   })
 
+  test('queues concurrent page reads and keeps the cursor after a failed page', async () => {
+    const cursors: (string | null)[] = []
+    const client = new AppConfigurationClient(endpoint, bearer, {
+      fetch: async (input) => {
+        const url = input instanceof Request ? input.url : input.toString()
+        cursors.push(new URL(url).searchParams.get('after'))
+        if (cursors.length === 2) {
+          return new Response(null, { status: 400 })
+        }
+
+        return settingsPage(
+          cursors.length === 1 ? { items: [], '@nextLink': '/kv?after=two' } : { items: [] },
+        )
+      },
+    })
+    const pages = client.listConfigurationSettings().byPage()[Symbol.asyncIterator]()
+    const results = await Promise.allSettled([
+      pages.next(),
+      pages.next(),
+      pages.next(),
+      pages.next(),
+    ])
+
+    expect(results).toMatchObject([
+      { status: 'fulfilled', value: { done: false } },
+      { status: 'rejected', reason: { status: 400 } },
+      { status: 'fulfilled', value: { done: false } },
+      { status: 'fulfilled', value: { done: true } },
+    ])
+    expect(cursors).toStrictEqual([null, 'two', 'two'])
+  })
+
   test('resumes listing from an explicit continuation token', async () => {
     const fetcher = createFetchMock([
       (url) => {

@@ -2,7 +2,7 @@ import { BlockBlobClient } from './block-blob-client'
 import type { BlobDeleteIfExistsResponse } from './block-blob-client'
 import { listNames } from './internal/blob-listing'
 import type { ListOptions } from './internal/paging'
-import { StorageTransport, storageRequestError } from './internal/storage-request'
+import { StorageTransport, blobProtocol } from './internal/storage-request'
 import type { StorageClientOptions, StorageCredential } from './internal/storage-request'
 import { appendUrlPath, rejectStorageUrlDotSegments } from './internal/storage-url'
 
@@ -33,7 +33,7 @@ export class ContainerClient {
     this.url = url
     this.credential = credential
     this.options = options
-    this.transport = new StorageTransport(credential, options)
+    this.transport = new StorageTransport(credential, options, blobProtocol)
   }
 
   public getBlockBlobClient(blobName: string): BlockBlobClient {
@@ -48,42 +48,31 @@ export class ContainerClient {
   }
 
   public async createIfNotExists(): Promise<ContainerCreateIfNotExistsResponse> {
-    const response = await this.transport.send('PUT', this.url, { query: containerQuery })
-    if (response.status === 409) {
-      return { succeeded: false }
-    }
-
-    if (!response.ok) {
-      throw storageRequestError('Container create', response)
-    }
-
-    return { succeeded: true }
+    const response = await this.transport.send('Container create', 'PUT', this.url, {
+      query: containerQuery,
+      allowStatus: 409,
+    })
+    return { succeeded: response.ok }
   }
 
   public async deleteIfExists(): Promise<BlobDeleteIfExistsResponse> {
-    const response = await this.transport.send('DELETE', this.url, { query: containerQuery })
+    const response = await this.transport.send('Container delete', 'DELETE', this.url, {
+      query: containerQuery,
+      allowStatus: 404,
+    })
     if (response.status === 404) {
       return { succeeded: false, errorCode: 'ContainerNotFound' }
-    }
-
-    if (!response.ok) {
-      throw storageRequestError('Container delete', response)
     }
 
     return { succeeded: true }
   }
 
   public async exists(): Promise<boolean> {
-    const response = await this.transport.send('HEAD', this.url, { query: containerQuery })
-    if (response.status === 404) {
-      return false
-    }
-
-    if (!response.ok) {
-      throw storageRequestError('Container exists check', response)
-    }
-
-    return true
+    const response = await this.transport.send('Container exists check', 'HEAD', this.url, {
+      query: containerQuery,
+      allowStatus: 404,
+    })
+    return response.ok
   }
 
   public listBlobsFlat(): {
@@ -95,7 +84,10 @@ export class ContainerClient {
   private async *listBlobPages(options?: ListOptions): AsyncGenerator<ListBlobsFlatSegment> {
     const pages = listNames(this.transport, this.url, 'Blob', containerQuery, options)
     for await (const { names, continuationToken } of pages) {
-      yield { segment: { blobItems: names.map((name) => ({ name })) }, continuationToken }
+      yield {
+        segment: { blobItems: names.map((name) => ({ name })) },
+        continuationToken: continuationToken ?? '',
+      }
     }
   }
 }

@@ -182,6 +182,32 @@ describe('AzureClient', () => {
     await expect(client.fetch('https://example.com')).resolves.toMatchObject({ status: 204 })
   })
 
+  test('concurrent first requests share one default credential per authority', async () => {
+    vi.stubEnv('AZURE_TENANT_ID', 'tenant')
+    vi.stubEnv('AZURE_CLIENT_ID', 'client')
+    vi.stubEnv('AZURE_CLIENT_SECRET', 'secret')
+    const requests: string[] = []
+    const client = new AzureClient({
+      fetch: async (input) => {
+        if (input instanceof Request) {
+          return new Response()
+        }
+        requests.push(new URL(input).hostname)
+        return jsonResponse({ access_token: 'token', expires_in: 3600 })
+      },
+    })
+    await Promise.all(
+      ['one', 'one', 'two'].map(
+        async (host) =>
+          await client.fetch('https://example.test', {
+            azure: { authorityHost: `https://${host}.test` },
+          }),
+      ),
+    )
+    requests.sort()
+    expect(requests).toStrictEqual(['one.test', 'two.test'])
+  })
+
   test('falls back to the default credential chain with the per-request authority host', async () => {
     vi.stubEnv('AZURE_TENANT_ID', 'tenant')
     vi.stubEnv('AZURE_CLIENT_ID', 'client')

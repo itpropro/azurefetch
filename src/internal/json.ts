@@ -1,3 +1,21 @@
+/** A syntax error can quote sensitive data. Read the body before parsing so stream errors propagate. */
+export function parseSensitiveJson(text: string, invalid: () => Error): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw invalid()
+  }
+}
+
+/** The HTTP status still describes a failure when the response has no usable JSON. */
+export async function readErrorBody(response: Response): Promise<unknown> {
+  try {
+    return await response.json()
+  } catch {
+    return undefined
+  }
+}
+
 /** Reads a property of parsed JSON without trusting its shape. */
 export function jsonProperty(value: unknown, key: string): unknown {
   return typeof value === 'object' && value !== null && key in value

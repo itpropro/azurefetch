@@ -1,10 +1,14 @@
 import type { BlobDeleteOptions } from './block-blob-client'
+import type { AzureRequestCredential } from './internal/request-core'
 import {
   StorageTransport,
+  blobProtocol,
   multipartBoundary,
   storageRequestError,
+  storageAuthorization,
 } from './internal/storage-request'
 import type { StorageClientOptions, StorageCredential } from './internal/storage-request'
+import { StorageSharedKeyCredential } from './storage-shared-key-credential'
 
 export interface BlobBatchSubResponse {
   status: number
@@ -28,10 +32,13 @@ const boundarySuffix = /^(--)?[\t ]*$/u
 export class BlobBatchClient {
   private readonly url: string
   private readonly transport: StorageTransport
+  private readonly bearer: AzureRequestCredential | undefined
 
   public constructor(url: string, credential?: StorageCredential, options?: StorageClientOptions) {
     this.url = url
-    this.transport = new StorageTransport(credential, options)
+    const sharedKey = credential instanceof StorageSharedKeyCredential
+    this.bearer = sharedKey ? undefined : credential
+    this.transport = new StorageTransport(sharedKey ? credential : undefined, options, blobProtocol)
   }
 
   /** Deletes up to 256 blobs of the account in one batch request. */
@@ -55,10 +62,16 @@ export class BlobBatchClient {
       )
     }
 
+    // The batch uses one bearer token. Shared Key signs each path and the envelope separately.
+    const common = new Headers()
+    if (this.bearer !== undefined) {
+      common.set('Authorization', await storageAuthorization(this.bearer, account))
+    }
     const boundary = multipartBoundary('batch')
     const parts = await Promise.all(
       urls.map(async (url, index) => {
-        const headers = new Headers({ 'x-ms-date': new Date().toUTCString() })
+        const headers = new Headers(common)
+        headers.set('x-ms-date', new Date().toUTCString())
         if (options.deleteSnapshots !== undefined) {
           headers.set('x-ms-delete-snapshots', options.deleteSnapshots)
         }
@@ -78,9 +91,10 @@ export class BlobBatchClient {
       }),
     )
 
-    const response = await this.transport.send('POST', this.url, {
+    common.set('Content-Type', `multipart/mixed; boundary=${boundary}`)
+    const response = await this.transport.send('Blob batch', 'POST', this.url, {
       query: { comp: 'batch' },
-      headers: { 'Content-Type': `multipart/mixed; boundary=${boundary}` },
+      headers: common,
       body: `${parts.join('\r\n')}\r\n--${boundary}--\r\n`,
     })
     if (response.status !== 202) {
