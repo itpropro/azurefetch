@@ -1,9 +1,16 @@
 import { createClientAssertion, loadClientCertificate } from './internal/client-certificate'
-import { fetchJson, normalizeCommandToken, normalizeToken } from './internal/oauth'
+import { credentialSource } from './internal/credential-source'
+import type { ConfiguredCredential, CredentialSource } from './internal/credential-source'
+import {
+  jwtBearerAssertionType,
+  normalizeCommandToken,
+  normalizeToken,
+  postTokenForm,
+  tokenEndpoint,
+} from './internal/oauth'
 import { resolveRequiredScopes } from './internal/request-core'
 import type { RetryOptions } from './internal/request-core'
 import {
-  defaultFetch,
   executeCommand,
   getEnv,
   getRawEnv,
@@ -21,7 +28,6 @@ import {
   selectTenant,
   tokenRequestClaims,
 } from './internal/token-options'
-import { sanitizeAuthorityHost } from './internal/url'
 import { getManagedIdentityToken } from './managed-identity'
 import { getServicePrincipalToken } from './service-principal'
 import { TokenUnavailableError } from './token-unavailable-error'
@@ -59,7 +65,6 @@ export interface ChainRequest {
   signal?: AbortSignal
 }
 
-const jwtBearerAssertionType = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
 const enabledFlag = /^(?:true|1)$/iu
 
 export async function getDefaultAzureCredentialToken(
@@ -68,67 +73,21 @@ export async function getDefaultAzureCredentialToken(
   return await acquireDefaultAzureCredentialToken(options, {})
 }
 
-/**
- * The tenant the chain uses when a call names none: the environment credential's, then workload
- * identity's, then the developer tools'. Calls whose tenant selects the same one share a token.
- */
-export function defaultChainTenant(options: DefaultAzureCredentialOptions): string | undefined {
-  const tenantId = getEnv('AZURE_TENANT_ID')
-  const clientId = getEnv('AZURE_CLIENT_ID')
-  const hasEnvironmentCredential =
-    getEnv('AZURE_CLIENT_SECRET') !== undefined ||
-    getEnv('AZURE_CLIENT_CERTIFICATE_PATH') !== undefined ||
-    (getEnv('AZURE_USERNAME') !== undefined && getRawEnv('AZURE_PASSWORD') !== undefined)
-  if (tenantId !== undefined && clientId !== undefined && hasEnvironmentCredential) {
-    return tenantId
-  }
-
-  const workloadTenantId = options.tenantId ?? tenantId
-  const hasWorkloadIdentity =
-    workloadTenantId !== undefined &&
-    (options.managedIdentityClientId ?? clientId) !== undefined &&
-    getEnv('AZURE_FEDERATED_TOKEN_FILE') !== undefined
-  return hasWorkloadIdentity ? workloadTenantId : options.tenantId
-}
-
 export async function acquireDefaultAzureCredentialToken(
   options: DefaultAzureCredentialTokenOptions,
   request: ChainRequest,
+  source: CredentialSource = credentialSource(options),
 ): Promise<AccessToken> {
   const scopes = resolveRequiredScopes(options.scope)
   if (options.tenantId !== undefined) {
     requireTenantId(options.tenantId)
   }
 
+  if (source.kind !== 'fallback') {
+    return await getConfiguredToken(source, scopes, options, request)
+  }
+
   const { signal } = request
-  const environmentToken = await getEnvironmentToken(scopes, options, request)
-  if (environmentToken !== undefined) {
-    return environmentToken
-  }
-
-  const tenantId = getEnv('AZURE_TENANT_ID')
-  const clientId = getEnv('AZURE_CLIENT_ID')
-
-  // The AKS workload identity webhook also sets AZURE_CLIENT_ID, so this must run before managed identity.
-  const workloadTenantId = options.tenantId ?? tenantId
-  const workloadClientId = options.managedIdentityClientId ?? clientId
-  const federatedTokenFile = getEnv('AZURE_FEDERATED_TOKEN_FILE')
-  if (
-    workloadTenantId !== undefined &&
-    workloadClientId !== undefined &&
-    federatedTokenFile !== undefined
-  ) {
-    return await getWorkloadIdentityToken(
-      resolveTenant(workloadTenantId, request.tenantId, options.additionallyAllowedTenants) ??
-        workloadTenantId,
-      workloadClientId,
-      federatedTokenFile,
-      scopes,
-      options,
-      request,
-    )
-  }
-
   const [scope] = scopes
   if (
     scopes.length === 1 &&
@@ -141,7 +100,7 @@ export async function acquireDefaultAzureCredentialToken(
       async () =>
         await getManagedIdentityToken({
           scope,
-          clientId: options.managedIdentityClientId ?? clientId,
+          clientId: source.clientId,
           abortSignal: signal,
           retryOptions: options.retryOptions,
           fetch: options.fetch,
@@ -214,33 +173,23 @@ async function getDeveloperToken(
   )
 }
 
-/**
- * The environment credential of `@azure/identity`: a client secret, then a certificate, then a
- * username and password. A configured source ends the chain, also when it refuses the tenant.
- */
-async function getEnvironmentToken(
+/** A configured source ends the chain, including when it refuses the requested tenant. */
+async function getConfiguredToken(
+  source: ConfiguredCredential,
   scopes: string[],
   options: DefaultAzureCredentialOptions,
   request: ChainRequest,
-): Promise<AccessToken | undefined> {
-  const configuredTenantId = getEnv('AZURE_TENANT_ID')
-  const clientId = getEnv('AZURE_CLIENT_ID')
-  if (configuredTenantId === undefined || clientId === undefined) {
-    return undefined
-  }
-
-  const tenantId = (): string =>
-    resolveTenant(
-      configuredTenantId,
-      request.tenantId,
-      options.additionallyAllowedTenants ?? environmentAllowedTenants(),
-    ) ?? configuredTenantId
-  const clientSecret = getEnv('AZURE_CLIENT_SECRET')
-  if (clientSecret !== undefined) {
+): Promise<AccessToken> {
+  const { clientId } = source
+  const allowed =
+    options.additionallyAllowedTenants ??
+    (source.kind === 'workload' ? undefined : environmentAllowedTenants())
+  const tenantId = resolveTenant(source.tenantId, request.tenantId, allowed) ?? source.tenantId
+  if (source.kind === 'secret') {
     return await getServicePrincipalToken({
-      tenantId: tenantId(),
+      tenantId,
       clientId,
-      clientSecret,
+      clientSecret: source.clientSecret,
       scope: scopes,
       authorityHost: options.authorityHost,
       abortSignal: request.signal,
@@ -251,107 +200,50 @@ async function getEnvironmentToken(
     })
   }
 
-  const certificatePath = getEnv('AZURE_CLIENT_CERTIFICATE_PATH')
-  if (certificatePath !== undefined) {
-    const url = tokenEndpoint(options, tenantId())
-    const certificate = await loadClientCertificate(
-      await readTextFile(certificatePath),
-      getRawEnv('AZURE_CLIENT_CERTIFICATE_PASSWORD'),
-    )
-    const assertion = await createClientAssertion(certificate, {
-      clientId,
-      audience: url,
-      sendCertificateChain: enabledFlag.test(getEnv('AZURE_CLIENT_SEND_CERTIFICATE_CHAIN') ?? ''),
-    })
-    return await requestFormToken(
-      url,
-      {
-        client_id: clientId,
-        client_assertion: assertion,
-        client_assertion_type: jwtBearerAssertionType,
-        grant_type: 'client_credentials',
-      },
-      scopes,
-      options,
-      request,
-    )
-  }
-
-  const username = getEnv('AZURE_USERNAME')
-  const password = getRawEnv('AZURE_PASSWORD')
-  if (username !== undefined && password !== undefined) {
-    // Accounts that require MFA can't use this grant; Entra's error reaches the caller unchanged.
-    return await requestFormToken(
-      tokenEndpoint(options, tenantId()),
-      { client_id: clientId, grant_type: 'password', username, password },
-      scopes,
-      options,
-      request,
-    )
-  }
-
-  return undefined
+  const url = tokenEndpoint(tenantId, options.authorityHost)
+  const form: Record<string, string> =
+    source.kind === 'password'
+      ? {
+          client_id: clientId,
+          grant_type: 'password',
+          username: source.username,
+          password: source.password,
+        }
+      : {
+          client_id: clientId,
+          grant_type: 'client_credentials',
+          client_assertion_type: jwtBearerAssertionType,
+          client_assertion: await clientAssertion(source, url),
+        }
+  const claims = tokenRequestClaims(
+    request.claims,
+    request.enableCae === true ? ['cp1'] : undefined,
+  )
+  return normalizeToken(await postTokenForm(url, form, scopes, options, request.signal, claims))
 }
 
-async function getWorkloadIdentityToken(
-  tenantId: string,
-  clientId: string,
-  tokenFile: string,
-  scopes: string[],
-  options: DefaultAzureCredentialOptions,
-  request: ChainRequest,
-): Promise<AccessToken> {
-  // Kubernetes rotates the projected token in place, so read it for every request.
-  const assertion = (await readTextFile(tokenFile)).trim()
-  if (assertion.length === 0) {
-    throw new TypeError('Workload identity token file is empty')
+async function clientAssertion(
+  source: Extract<ConfiguredCredential, { kind: 'workload' | 'certificate' }>,
+  audience: string,
+): Promise<string> {
+  if (source.kind === 'workload') {
+    // Kubernetes rotates the projected token in place, so read it for every acquisition.
+    const assertion = (await readTextFile(source.tokenFile)).trim()
+    if (assertion.length === 0) {
+      throw new TypeError('Workload identity token file is empty')
+    }
+    return assertion
   }
-  return await requestFormToken(
-    tokenEndpoint(options, tenantId),
-    {
-      client_id: clientId,
-      client_assertion: assertion,
-      client_assertion_type: jwtBearerAssertionType,
-      grant_type: 'client_credentials',
-    },
-    scopes,
-    options,
-    request,
-  )
-}
 
-function tokenEndpoint(options: DefaultAzureCredentialOptions, tenantId: string): string {
-  const authorityHost = sanitizeAuthorityHost(
-    options.authorityHost ?? 'https://login.microsoftonline.com',
+  const certificate = await loadClientCertificate(
+    await readTextFile(source.certificatePath),
+    getRawEnv('AZURE_CLIENT_CERTIFICATE_PASSWORD'),
   )
-  return `${authorityHost}/${tenantId}/oauth2/v2.0/token`
-}
-
-/** Posts an OAuth token request with the per-call claims, cancellation and retries. */
-async function requestFormToken(
-  url: string,
-  form: Record<string, string>,
-  scopes: string[],
-  options: DefaultAzureCredentialOptions,
-  { claims, enableCae, signal }: ChainRequest,
-): Promise<AccessToken> {
-  const requestClaims = tokenRequestClaims(claims, enableCae)
-  const payload = await fetchJson(
-    url,
-    {
-      method: 'POST',
-      body: new URLSearchParams({
-        ...form,
-        scope: scopes.join(' '),
-        ...(requestClaims === undefined ? {} : { claims: requestClaims }),
-      }),
-      signal,
-    },
-    options.fetch ?? defaultFetch,
-    options.retryOptions,
-  )
-
-  return normalizeToken(payload)
+  return await createClientAssertion(certificate, {
+    clientId: source.clientId,
+    audience,
+    sendCertificateChain: enabledFlag.test(getEnv('AZURE_CLIENT_SEND_CERTIFICATE_CHAIN') ?? ''),
+  })
 }
 
 async function unlessUnavailable(

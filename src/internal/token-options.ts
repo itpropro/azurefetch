@@ -80,9 +80,9 @@ export function challengeClaims(claims: string | undefined): string | undefined 
 /** The `claims` parameter of a token request; CAE adds the `cp1` client capability. */
 export function tokenRequestClaims(
   claims: string | undefined,
-  enableCae: boolean | undefined,
+  capabilities: string[] | undefined,
 ): string | undefined {
-  if (enableCae !== true) {
+  if (capabilities === undefined || capabilities.length === 0) {
     return claims
   }
 
@@ -96,7 +96,7 @@ export function tokenRequestClaims(
     ...challenge,
     access_token: {
       ...(typeof accessToken === 'object' && accessToken !== null ? accessToken : {}),
-      xms_cc: { values: ['cp1'] },
+      xms_cc: { values: capabilities },
     },
   })
 }

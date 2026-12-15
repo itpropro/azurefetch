@@ -50,7 +50,7 @@ const serviceNames = new Map([
   ['etag', 'odata.etag'],
   ['timestamp', 'Timestamp'],
 ])
-const publicNames = new Map(Array.from(serviceNames, ([name, serviceName]) => [serviceName, name]))
+let publicNames: Map<string, string> | undefined
 
 /** Annotated types without a JSON equivalent; other values stay as parsed. */
 const decoders: Partial<Record<string, (value: string) => TableEntityValue>> = {
@@ -94,6 +94,7 @@ export function parseEntity(value: unknown): TableEntityResult {
     throw new TypeError('Invalid table entity response')
   }
 
+  publicNames ??= new Map(Array.from(serviceNames, ([name, serviceName]) => [serviceName, name]))
   const properties: [string, TableEntityValue][] = []
   const system: [string, string][] = []
   for (const name of Object.keys(value)) {

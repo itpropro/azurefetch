@@ -17,10 +17,6 @@ const childProcessModule = ['node', ['child', 'process'].join('_')].join(':')
 const cryptoModule = ['node', 'crypto'].join(':')
 const fsPromisesModule = ['node', ['fs', 'promises'].join('/')].join(':')
 
-/** Uses the global `fetch` at call time, bound to the global object as browsers and workers require. */
-export const defaultFetch: typeof globalThis.fetch = async (input, init) =>
-  await globalThis.fetch(input, init)
-
 /** Reads a non-empty environment variable; runtimes without `process` have none. */
 export function getEnv(name: string): string | undefined {
   const value = runtime.process?.env?.[name]?.trim()

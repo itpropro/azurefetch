@@ -1,21 +1,21 @@
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 
 import type * as Azurefetch from '../src/index'
 
-const rootBundleUrl = new URL('../dist/index.mjs', import.meta.url)
-
-const bundle = await readFile(rootBundleUrl, 'utf8')
-for (const snippet of [
-  'from "node:',
-  "from 'node:",
-  'import("node:',
-  "import('node:",
-  'child_process',
-]) {
-  if (bundle.includes(snippet)) {
-    throw new Error(`Root bundle must stay edge-safe, found ${snippet} in dist/index.mjs`)
-  }
-}
+const dist = new URL('../dist/', import.meta.url)
+const rootBundleUrl = new URL('index.mjs', dist)
+const files = await readdir(dist, { recursive: true })
+const builtins = /(?:from\s*|import\s*\(?\s*)["'`]node:|child_process/u
+await Promise.all(
+  files
+    .filter((name) => name.endsWith('.mjs'))
+    .map(async (name) => {
+      const bundle = await readFile(new URL(name, dist), 'utf8')
+      if (builtins.test(bundle)) {
+        throw new Error(`Node builtin in dist/${name}`)
+      }
+    }),
+)
 
 const runtime: { process?: unknown; Buffer?: unknown } = globalThis
 const { process: originalProcess, Buffer: originalBuffer } = runtime
@@ -91,6 +91,7 @@ function isRootModule(value: unknown): value is typeof Azurefetch {
       'AppConfigurationClient',
       'BlobServiceClient',
       'DefaultAzureCredential',
+      'ConfidentialClientApplication',
       'KeyVaultSecretClient',
       'StorageSharedKeyCredential',
       'TableServiceClient',

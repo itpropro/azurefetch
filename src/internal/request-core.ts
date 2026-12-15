@@ -1,15 +1,30 @@
-import type { GetTokenOptions, TokenCredential } from '../types'
-import { formatAuthorizationHeader } from './token'
+import type { AuthenticationResult } from '../confidential-client-application'
+import type { AccessToken, GetTokenOptions, TokenCredential } from '../types'
 
 export const storageOAuthScope = 'https://storage.azure.com/.default'
 export const keyVaultOAuthScope = 'https://vault.azure.net/.default'
 export const appConfigurationOAuthScope = 'https://appconfig.azure.com/.default'
 
+/** Uses the global `fetch` at call time, bound to the global object as browsers and workers require. */
+export const defaultFetch: typeof globalThis.fetch = async (input, init) =>
+  await globalThis.fetch(input, init)
+
+export function formatAuthorizationHeader(token: AccessToken): string {
+  return `${token.tokenType ?? 'Bearer'} ${token.token}`
+}
+
 interface HeaderCredential {
   getAuthorizationHeader: (scope?: string | string[], options?: GetTokenOptions) => Promise<string>
 }
 
-export type AzureRequestCredential = HeaderCredential | TokenCredential
+/** The only part of an MSAL application a service request needs. */
+interface ApplicationCredential {
+  acquireTokenByClientCredential: (request: {
+    scopes: string[]
+  }) => Promise<Pick<AuthenticationResult, 'accessToken' | 'tokenType'> | null>
+}
+
+export type AzureRequestCredential = HeaderCredential | TokenCredential | ApplicationCredential
 
 /** Signs the complete request, as App Configuration access keys require. */
 export interface RequestSigningCredential {
@@ -39,7 +54,17 @@ export async function getAuthorizationHeader(
     return await credential.getAuthorizationHeader(scope, ...options)
   }
 
-  const token = await credential.getToken(resolveRequiredScopes(scope), ...options)
+  const scopes = resolveRequiredScopes(scope)
+  if (!('getToken' in credential)) {
+    const result = await credential.acquireTokenByClientCredential({ scopes })
+    abortSignal?.throwIfAborted()
+    if (result === null || result.accessToken === '') {
+      throw new Error('Unable to resolve an application token')
+    }
+    return `${result.tokenType} ${result.accessToken}`
+  }
+
+  const token = await credential.getToken(scopes, ...options)
   if (token === null) {
     throw new Error('Unable to resolve a token from the configured credential')
   }
@@ -90,17 +115,12 @@ export function validatedUrl(input: string | URL, init: RequestInit): string {
   return new Request(input, { method: init.method, headers: init.headers }).url
 }
 
-/** A stream body is consumed by the first attempt; other bodies can be sent again. */
-export function isReplayableBody(body: BodyInit | null | undefined): boolean {
-  return !(body instanceof ReadableStream)
-}
-
 /** Sends one HTTP request, retrying network errors and transient statuses after a wait. */
 export async function sendWithRetry(
-  send: () => Promise<Response>,
+  send: (canRetry: boolean) => Promise<Response>,
   { signal, body, ...options }: RetrySettings = {},
 ): Promise<Response> {
-  const maxRetries = isReplayableBody(body) ? (options.maxRetries ?? 3) : 0
+  const maxRetries = body instanceof ReadableStream ? 0 : (options.maxRetries ?? 3)
   const retryDelayInMs = options.retryDelayInMs ?? 1000
   const maxRetryDelayInMs = options.maxRetryDelayInMs ?? defaultMaxRetryDelayInMs
   const retryableStatuses = options.retryableStatuses ?? defaultRetryableStatuses
@@ -110,9 +130,12 @@ export async function sendWithRetry(
     let context: RetryContext
     let retryable: boolean
     try {
-      const response = await send()
-      context = { attempt, response, retryAfterInMs: parseRetryAfter(response.headers) }
+      const response = await send(attempt < maxRetries)
       retryable = retryableStatuses.includes(response.status)
+      if (attempt >= maxRetries || (!retryable && options.shouldRetry === undefined)) {
+        return response
+      }
+      context = { attempt, response, retryAfterInMs: parseRetryAfter(response.headers) }
     } catch (error) {
       signal?.throwIfAborted()
       context = { attempt, error }

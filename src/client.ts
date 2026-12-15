@@ -1,7 +1,7 @@
-import { DefaultAzureCredential } from './default-azure-credential'
+import type { DefaultAzureCredential } from './default-azure-credential'
 import {
+  defaultFetch,
   getAuthorizationHeader,
-  isReplayableBody,
   sendWithRetry,
   storageOAuthScope,
 } from './internal/request-core'
@@ -10,7 +10,6 @@ import type {
   RequestSigningCredential,
   RetryOptions,
 } from './internal/request-core'
-import { defaultFetch } from './internal/runtime'
 import { requireHttpsUrl } from './internal/url'
 
 export type AzureClientCredential = AzureRequestCredential | RequestSigningCredential
@@ -48,7 +47,6 @@ export class AzureClient {
     const { azure = {}, ...requestInit } = init
     // `Request` turns every body into a stream, so replayability is decided on the original body.
     const body = requestInit.body ?? (input instanceof Request ? input.body : null)
-    const replayable = isReplayableBody(body)
     // A nonempty RequestInit resets navigation state even when its values match the input.
     const inheritReferrer =
       input instanceof Request && (input.mode !== 'navigate' || Object.keys(requestInit).length > 0)
@@ -65,7 +63,7 @@ export class AzureClient {
     const credential =
       azure.credential ??
       this.options.credential ??
-      this.getDefaultCredential(azure.authorityHost ?? this.options.authorityHost)
+      (await this.getDefaultCredential(azure.authorityHost ?? this.options.authorityHost))
     const signsRequest = 'signRequest' in credential
     if (!signsRequest) {
       requireHttpsUrl(request.url, 'Azure request URL')
@@ -81,12 +79,16 @@ export class AzureClient {
     }
 
     return await sendWithRetry(
-      async () => await this.fetcher(replayable ? request.clone() : request),
+      async (canRetry) => await this.fetcher(canRetry ? request.clone() : request),
       { ...this.options.retryOptions, ...azure.retryOptions, signal: request.signal, body },
     )
   }
 
-  private getDefaultCredential(authorityHost: string | undefined): DefaultAzureCredential {
+  private async getDefaultCredential(
+    authorityHost: string | undefined,
+  ): Promise<DefaultAzureCredential> {
+    // Look up the cache after loading, so simultaneous first requests share one credential.
+    const { DefaultAzureCredential } = await import('./default-azure-credential')
     let credential = this.defaultCredentials.get(authorityHost)
     if (credential === undefined) {
       credential = new DefaultAzureCredential({

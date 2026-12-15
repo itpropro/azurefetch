@@ -1,11 +1,12 @@
 import { fetchJson, normalizeToken } from './internal/oauth'
 import {
+  defaultFetch,
   defaultMaxRetryDelayInMs,
   defaultRetryableStatuses,
   exponentialDelay,
 } from './internal/request-core'
 import type { RetryOptions } from './internal/request-core'
-import { defaultFetch, getEnv } from './internal/runtime'
+import { getEnv } from './internal/runtime'
 import { TokenRequestError } from './token-request-error'
 import { TokenUnavailableError } from './token-unavailable-error'
 import type { AccessToken } from './types'

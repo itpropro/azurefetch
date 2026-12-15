@@ -2,29 +2,19 @@ import { AzureRequestError } from './azure-request-error'
 import { paginate } from './internal/paging'
 import type { ListOptions } from './internal/paging'
 import { encodeUtf8 } from './internal/storage-encoding'
-import {
-  StorageTransport,
-  multipartBoundary,
-  storageRequestError,
-  tableProtocol,
-} from './internal/storage-request'
+import { StorageTransport, multipartBoundary, tableProtocol } from './internal/storage-request'
 import type { StorageClientOptions, StorageCredential } from './internal/storage-request'
-import {
-  appendUrlPath,
-  extendUrlPath,
-  normalizeStorageUrl,
-  rejectStorageUrlDotSegments,
-} from './internal/storage-url'
-import {
-  parseEntity,
-  parseEntityList,
-  serializeEntity,
-  serializeSelect,
-} from './internal/table-entity'
+import { appendUrlPath, extendUrlPath } from './internal/storage-url'
+import { parseEntityList, serializeEntity, serializeSelect } from './internal/table-entity'
 import type { TableEntity, TableEntityResult } from './internal/table-entity'
-import { createTable, deleteTable, escapeODataKey } from './internal/table-requests'
+import {
+  createTable,
+  deleteTable,
+  entityUrl,
+  parseTableUrl,
+  readEntity,
+} from './internal/table-requests'
 import type { TableCreateIfNotExistsResponse, TableDeleteResponse } from './internal/table-requests'
-import { encodeResourceSegment } from './internal/url'
 
 /** Merge keeps properties absent from the written entity; Replace removes them. */
 export type TableUpdateMode = 'Merge' | 'Replace'
@@ -74,14 +64,10 @@ export class TableClient {
 
   /** `url` addresses the table, for example `https://account.table.core.windows.net/mytable`. */
   public constructor(url: string, credential?: StorageCredential, options?: StorageClientOptions) {
-    rejectStorageUrlDotSegments(url)
-    this.url = normalizeStorageUrl(url)
-    const serviceUrl = new URL(this.url)
-    const segments = serviceUrl.pathname.split('/')
-    this.tableName = decodeURIComponent(segments.pop() ?? '')
-    encodeResourceSegment(this.tableName, 'Table name')
-    serviceUrl.pathname = segments.join('/')
-    this.serviceUrl = serviceUrl.toString()
+    const table = parseTableUrl(url)
+    this.url = table.url
+    this.tableName = table.tableName
+    this.serviceUrl = table.serviceUrl
     this.transport = new StorageTransport(credential, options, tableProtocol)
   }
 
@@ -97,28 +83,15 @@ export class TableClient {
     partitionKey: string,
     rowKey: string,
   ): Promise<TableEntityResult | undefined> {
-    const response = await this.transport.send('GET', this.entityUrl(partitionKey, rowKey))
-    if (response.status === 404) {
-      return undefined
-    }
-
-    if (!response.ok) {
-      throw storageRequestError('Get entity', response)
-    }
-
-    return parseEntity(await response.json())
+    return await readEntity(this.transport, this.url, partitionKey, rowKey)
   }
 
   /** Inserts the entity; an existing entity with the same keys fails with 409. */
   public async createEntity(entity: TableEntity): Promise<TableEntityWriteResponse> {
-    const response = await this.transport.send('POST', this.url, {
+    const response = await this.transport.send('Create entity', 'POST', this.url, {
       headers: { 'Content-Type': 'application/json', Prefer: 'return-no-content' },
       body: serializeEntity(entity),
     })
-    if (!response.ok) {
-      throw storageRequestError('Create entity', response)
-    }
-
     return writeResponse(response)
   }
 
@@ -144,15 +117,13 @@ export class TableClient {
     rowKey: string,
     options: TableEtagOptions = {},
   ): Promise<TableDeleteResponse> {
-    const response = await this.transport.send('DELETE', this.entityUrl(partitionKey, rowKey), {
+    const url = entityUrl(this.url, partitionKey, rowKey)
+    const response = await this.transport.send('Delete entity', 'DELETE', url, {
+      allowStatus: 404,
       headers: { 'If-Match': options.etag ?? '*' },
     })
     if (response.status === 404) {
       return { succeeded: false, errorCode: 'ResourceNotFound' }
-    }
-
-    if (!response.ok) {
-      throw storageRequestError('Delete entity', response)
     }
 
     return { succeeded: true }
@@ -170,18 +141,20 @@ export class TableClient {
               ? undefined
               : String(Math.min(options.maxPageSize, maxTablePageSize))
           const cursor = new URLSearchParams(continuationToken)
-          const response = await this.transport.send('GET', extendUrlPath(this.url, '()'), {
-            query: {
-              $filter: query.filter,
-              $select: select,
-              $top: top,
-              NextPartitionKey: cursor.get('NextPartitionKey') ?? undefined,
-              NextRowKey: cursor.get('NextRowKey') ?? undefined,
+          const response = await this.transport.send(
+            'List entities',
+            'GET',
+            extendUrlPath(this.url, '()'),
+            {
+              query: {
+                $filter: query.filter,
+                $select: select,
+                $top: top,
+                NextPartitionKey: cursor.get('NextPartitionKey') ?? undefined,
+                NextRowKey: cursor.get('NextRowKey') ?? undefined,
+              },
             },
-          })
-          if (!response.ok) {
-            throw storageRequestError('List entities', response)
-          }
+          )
 
           const next = new URLSearchParams()
           for (const name of ['NextPartitionKey', 'NextRowKey']) {
@@ -193,7 +166,7 @@ export class TableClient {
 
           const nextToken = next.size > 0 ? next.toString() : undefined
           const value = parseEntityList(await response.json())
-          return { page: { value, continuationToken: nextToken }, continuationToken: nextToken }
+          return { value, continuationToken: nextToken }
         }, options.continuationToken),
     }
   }
@@ -232,13 +205,18 @@ export class TableClient {
     }
     lines.push(`--${changeset}--`, `--${batch}--`, '')
 
-    const response = await this.transport.send('POST', appendUrlPath(this.serviceUrl, '$batch'), {
-      headers: { Accept: 'application/json', 'Content-Type': `multipart/mixed; boundary=${batch}` },
-      body: lines.join('\r\n'),
-    })
-    if (!response.ok) {
-      throw storageRequestError('Table transaction', response)
-    }
+    const response = await this.transport.send(
+      'Table transaction',
+      'POST',
+      appendUrlPath(this.serviceUrl, '$batch'),
+      {
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': `multipart/mixed; boundary=${batch}`,
+        },
+        body: lines.join('\r\n'),
+      },
+    )
 
     const subResponses = Array.from(
       (await response.text()).matchAll(subResponseStatusPattern),
@@ -268,8 +246,9 @@ export class TableClient {
     ifMatch?: string,
   ): Promise<TableEntityWriteResponse> {
     const response = await this.transport.send(
+      operation,
       updateMethods[mode],
-      this.entityUrl(entity.partitionKey, entity.rowKey),
+      entityUrl(this.url, entity.partitionKey, entity.rowKey),
       {
         headers: {
           'Content-Type': 'application/json',
@@ -278,24 +257,12 @@ export class TableClient {
         body: serializeEntity(entity),
       },
     )
-    if (!response.ok) {
-      throw storageRequestError(operation, response)
-    }
-
     return writeResponse(response)
-  }
-
-  private entityUrl(partitionKey: string, rowKey: string): string {
-    return extendUrlPath(this.url, entityPath(partitionKey, rowKey))
   }
 }
 
 function writeResponse(response: Response): TableEntityWriteResponse {
   return { etag: response.headers.get('ETag') ?? undefined }
-}
-
-function entityPath(partitionKey: string, rowKey: string): string {
-  return `(PartitionKey='${escapeODataKey(partitionKey)}',RowKey='${escapeODataKey(rowKey)}')`
 }
 
 function transactionRequest(
@@ -305,7 +272,7 @@ function transactionRequest(
   if (action.action === 'delete') {
     return {
       method: 'DELETE',
-      url: extendUrlPath(tableUrl, entityPath(action.partitionKey, action.rowKey)),
+      url: entityUrl(tableUrl, action.partitionKey, action.rowKey),
       ifMatch: true,
     }
   }
@@ -318,7 +285,7 @@ function transactionRequest(
 
   return {
     method: updateMethods[action.mode ?? 'Replace'],
-    url: extendUrlPath(tableUrl, entityPath(entity.partitionKey, entity.rowKey)),
+    url: entityUrl(tableUrl, entity.partitionKey, entity.rowKey),
     body,
     ifMatch: action.action === 'update',
   }

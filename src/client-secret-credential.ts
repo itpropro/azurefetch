@@ -1,8 +1,8 @@
 import { resolveRequiredScopes } from './internal/request-core'
 import type { RetryOptions } from './internal/request-core'
-import { cacheToken } from './internal/token'
-import type { CachedTokenRequest } from './internal/token'
-import { challengeClaims, resolveTenant, tokenCacheKey } from './internal/token-options'
+import { getCachedToken } from './internal/token'
+import type { TokenCache } from './internal/token'
+import { resolveTenant, tokenCacheKey } from './internal/token-options'
 import { getServicePrincipalToken } from './service-principal'
 import type { ServicePrincipalOptions } from './service-principal'
 import type { AccessToken, GetTokenOptions } from './types'
@@ -20,10 +20,7 @@ export class ClientSecretCredential {
   // ES private, so the secret stays out of logs and serialization.
   readonly #options: Omit<ServicePrincipalOptions, 'scope'>
   readonly #additionallyAllowedTenants: string[]
-  readonly #tokens = new Map<
-    string,
-    (request: CachedTokenRequest<string>) => Promise<AccessToken>
-  >()
+  readonly #tokens: TokenCache = new Map()
 
   public constructor(
     tenantId: string,
@@ -45,25 +42,20 @@ export class ClientSecretCredential {
       this.#options.tenantId
     const { enableCae } = options
     const key = tokenCacheKey(scope, tenantId, enableCae)
-    let getToken = this.#tokens.get(key)
-    if (getToken === undefined) {
-      getToken = cacheToken<string>(
-        async (abortSignal, claims) =>
-          await getServicePrincipalToken({
-            ...this.#options,
-            tenantId,
-            scope,
-            abortSignal,
-            claims,
-            enableCae,
-          }),
-      )
-      this.#tokens.set(key, getToken)
-    }
-
-    return await getToken({
-      abortSignal: options.abortSignal,
-      challenge: challengeClaims(options.claims),
-    })
+    const { token } = await getCachedToken(
+      this.#tokens,
+      key,
+      options,
+      async (abortSignal, claims) =>
+        await getServicePrincipalToken({
+          ...this.#options,
+          tenantId,
+          scope,
+          abortSignal,
+          claims,
+          enableCae,
+        }),
+    )
+    return token
   }
 }

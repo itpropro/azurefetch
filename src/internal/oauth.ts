@@ -1,10 +1,46 @@
 import { TokenRequestError } from '../token-request-error'
 import type { AccessToken } from '../types'
-import { jsonProperty } from './json'
-import { sendWithRetry, validatedUrl } from './request-core'
+import { jsonProperty, parseSensitiveJson, readErrorBody } from './json'
+import { defaultFetch, sendWithRetry, validatedUrl } from './request-core'
 import type { RetryOptions } from './request-core'
+import { sanitizeAuthorityHost } from './url'
 
+export const jwtBearerAssertionType = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
 const digitsOnly = /^\d+$/u
+
+export function tokenEndpoint(
+  tenantId: string,
+  authorityHost = 'https://login.microsoftonline.com',
+): string {
+  return `${sanitizeAuthorityHost(authorityHost)}/${tenantId}/oauth2/v2.0/token`
+}
+
+export async function postTokenForm(
+  url: string,
+  form: Record<string, string>,
+  scopes: string[],
+  options: { fetch?: typeof globalThis.fetch; retryOptions?: RetryOptions },
+  signal?: AbortSignal,
+  claims?: string,
+  correlationId?: string,
+): Promise<unknown> {
+  const body = new URLSearchParams({ ...form, scope: scopes.join(' ') })
+  if (claims !== undefined) {
+    body.set('claims', claims)
+  }
+
+  return await fetchJson(
+    url,
+    {
+      method: 'POST',
+      body,
+      signal,
+      headers: correlationId === undefined ? undefined : { 'client-request-id': correlationId },
+    },
+    options.fetch ?? defaultFetch,
+    options.retryOptions,
+  )
+}
 
 /** Sends an OAuth token request with retries and maps error responses to `TokenRequestError`. */
 export async function fetchJson(
@@ -23,14 +59,10 @@ export async function fetchJson(
     },
   )
   if (response.ok) {
-    // Body failures such as cancellation or a reset connection must reach the caller.
-    const body = await response.text()
-    try {
-      return JSON.parse(body)
-    } catch {
-      // The parser error can quote the body, which may contain a token.
-      throw new TokenRequestError('Token response is not valid JSON')
-    }
+    return parseSensitiveJson(
+      await response.text(),
+      () => new TokenRequestError('Token response is not valid JSON'),
+    )
   }
 
   const payload = await readErrorBody(response)
@@ -72,14 +104,10 @@ export function normalizeToken(payload: unknown, now = Date.now()): AccessToken 
 
 /** Normalizes the JSON printed by Azure CLI and Azure PowerShell. */
 export function normalizeCommandToken(output: string): AccessToken {
-  let payload: unknown
-  try {
-    payload = JSON.parse(output)
-  } catch {
-    // The parser error can quote the output, which may contain a token.
-    throw new TokenRequestError('Failed to parse command output as JSON')
-  }
-
+  const payload = parseSensitiveJson(
+    output,
+    () => new TokenRequestError('Failed to parse command output as JSON'),
+  )
   const accessToken = jsonProperty(payload, 'accessToken')
   if (typeof accessToken !== 'string' || accessToken.length === 0) {
     throw new TokenRequestError('Missing accessToken in command response')
@@ -93,14 +121,6 @@ export function normalizeCommandToken(output: string): AccessToken {
   }
 
   return { token: accessToken, tokenType: 'Bearer', expiresOnTimestamp }
-}
-
-async function readErrorBody(response: Response): Promise<unknown> {
-  try {
-    return await response.json()
-  } catch {
-    return undefined
-  }
 }
 
 function parseSeconds(value: unknown): number | undefined {

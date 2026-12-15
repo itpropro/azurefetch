@@ -1,4 +1,4 @@
-import { StorageTransport, storageRequestError } from './internal/storage-request'
+import { StorageTransport, blobProtocol } from './internal/storage-request'
 import type { StorageClientOptions, StorageCredential } from './internal/storage-request'
 import { rejectStorageUrlDotSegments } from './internal/storage-url'
 
@@ -34,43 +34,34 @@ export class BlockBlobClient {
     // The URL parser would resolve dot segments to a blob outside this container.
     rejectStorageUrlDotSegments(url)
     this.url = url
-    this.transport = new StorageTransport(credential, options)
+    this.transport = new StorageTransport(credential, options, blobProtocol)
   }
 
   public async upload(
     body: string | BufferSource | Blob,
     options: BlobUploadOptions = {},
   ): Promise<Response> {
-    const response = await this.transport.send('PUT', this.url, {
+    return await this.transport.send('Blob upload', 'PUT', this.url, {
       headers: {
         'x-ms-blob-type': 'BlockBlob',
         'Content-Type': options.contentType ?? 'application/octet-stream',
       },
       body,
     })
-    if (!response.ok) {
-      throw storageRequestError('Blob upload', response)
-    }
-
-    return response
   }
 
   public async download(offset = 0, count?: number): Promise<Response> {
     const end = count === undefined ? '' : String(offset + count - 1)
-    const response = await this.transport.send('GET', this.url, {
+    return await this.transport.send('Blob download', 'GET', this.url, {
       headers: offset > 0 || count !== undefined ? { Range: `bytes=${offset}-${end}` } : {},
     })
-    if (!response.ok) {
-      throw storageRequestError('Blob download', response)
-    }
-
-    return response
   }
 
   public async deleteIfExists(
     options: BlobDeleteOptions = {},
   ): Promise<BlobDeleteIfExistsResponse> {
-    const response = await this.transport.send('DELETE', this.url, {
+    const response = await this.transport.send('Blob delete', 'DELETE', this.url, {
+      allowStatus: 404,
       headers:
         options.deleteSnapshots === undefined
           ? {}
@@ -80,18 +71,11 @@ export class BlockBlobClient {
       return { succeeded: false, errorCode: 'BlobNotFound' }
     }
 
-    if (!response.ok) {
-      throw storageRequestError('Blob delete', response)
-    }
-
     return { succeeded: true }
   }
 
   public async getProperties(): Promise<BlobGetPropertiesResponse> {
-    const response = await this.transport.send('HEAD', this.url)
-    if (!response.ok) {
-      throw storageRequestError('Blob getProperties', response)
-    }
+    const response = await this.transport.send('Blob getProperties', 'HEAD', this.url)
 
     const { headers } = response
     return {

@@ -1,4 +1,4 @@
-import { createHmacSigner, encodeBytesToBase64, encodeUtf8 } from './storage-encoding'
+import { createHmacSigner, encodeBytesToBase64 } from './storage-encoding'
 
 /** Access key authentication of App Configuration: an HMAC over method, path, date, host and body hash. */
 export class AppConfigurationKeyCredential {
@@ -13,7 +13,7 @@ export class AppConfigurationKeyCredential {
   public async signRequest(request: Request): Promise<void> {
     const url = new URL(request.url)
     const date = new Date().toUTCString()
-    const body = encodeUtf8(await request.clone().text())
+    const body = request.body === null ? new ArrayBuffer(0) : await request.clone().arrayBuffer()
     const contentHash = encodeBytesToBase64(await crypto.subtle.digest('SHA-256', body))
     const signature = await this.sign(
       `${request.method}\n${url.pathname}${url.search}\n${date};${url.host};${contentHash}`,

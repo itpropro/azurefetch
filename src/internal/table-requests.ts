@@ -1,6 +1,14 @@
 import { storageRequestError } from './storage-request'
 import type { StorageTransport } from './storage-request'
-import { appendUrlPath } from './storage-url'
+import {
+  appendUrlPath,
+  extendUrlPath,
+  normalizeStorageUrl,
+  rejectStorageUrlDotSegments,
+} from './storage-url'
+import { parseEntity } from './table-entity'
+import type { TableEntityResult } from './table-entity'
+import { encodeResourceSegment } from './url'
 
 const int64Suffix = /^[Ll]\b/u
 
@@ -14,9 +22,43 @@ export interface TableDeleteResponse {
   errorCode?: string
 }
 
+/** A table URL includes the account path on the emulator and may carry a SAS query. */
+export function parseTableUrl(rawUrl: string): {
+  url: string
+  tableName: string
+  serviceUrl: string
+} {
+  rejectStorageUrlDotSegments(rawUrl)
+  const url = normalizeStorageUrl(rawUrl)
+  const serviceUrl = new URL(url)
+  const segments = serviceUrl.pathname.split('/')
+  const tableName = decodeURIComponent(segments.pop() ?? '')
+  encodeResourceSegment(tableName, 'Table name')
+  serviceUrl.pathname = segments.join('/')
+  return { url, tableName, serviceUrl: serviceUrl.toString() }
+}
+
 /** Escapes a key for an OData path literal such as `Tables('name')`. */
-export function escapeODataKey(key: string): string {
+function escapeODataKey(key: string): string {
   return encodeURIComponent(key.replaceAll("'", "''"))
+}
+
+export function entityUrl(tableUrl: string, partitionKey: string, rowKey: string): string {
+  return extendUrlPath(
+    tableUrl,
+    `(PartitionKey='${escapeODataKey(partitionKey)}',RowKey='${escapeODataKey(rowKey)}')`,
+  )
+}
+
+export async function readEntity(
+  transport: StorageTransport,
+  tableUrl: string,
+  partitionKey: string,
+  rowKey: string,
+): Promise<TableEntityResult | undefined> {
+  const url = entityUrl(tableUrl, partitionKey, rowKey)
+  const response = await transport.send('Get entity', 'GET', url, { allowStatus: 404 })
+  return response.status === 404 ? undefined : parseEntity(await response.json())
 }
 
 /**
@@ -66,17 +108,22 @@ export async function createTable(
   serviceUrl: string,
   tableName: string,
 ): Promise<TableCreateIfNotExistsResponse> {
-  const response = await transport.send('POST', appendUrlPath(serviceUrl, 'Tables'), {
-    headers: { 'Content-Type': 'application/json', Prefer: 'return-no-content' },
-    body: JSON.stringify({ TableName: tableName }),
-  })
+  const response = await transport.send(
+    'Create table',
+    'POST',
+    appendUrlPath(serviceUrl, 'Tables'),
+    {
+      allowStatus: 409,
+      headers: { 'Content-Type': 'application/json', Prefer: 'return-no-content' },
+      body: JSON.stringify({ TableName: tableName }),
+    },
+  )
   // Other conflicts, such as TableBeingDeleted, are failures.
-  if (response.status === 409 && response.headers.get('x-ms-error-code') === 'TableAlreadyExists') {
+  if (response.status === 409) {
+    if (response.headers.get('x-ms-error-code') !== 'TableAlreadyExists') {
+      throw storageRequestError('Create table', response)
+    }
     return { succeeded: false, errorCode: 'TableAlreadyExists' }
-  }
-
-  if (!response.ok) {
-    throw storageRequestError('Create table', response)
   }
 
   return { succeeded: true }
@@ -88,13 +135,9 @@ export async function deleteTable(
   tableName: string,
 ): Promise<TableDeleteResponse> {
   const tableUrl = appendUrlPath(serviceUrl, `Tables('${escapeODataKey(tableName)}')`)
-  const response = await transport.send('DELETE', tableUrl)
+  const response = await transport.send('Delete table', 'DELETE', tableUrl, { allowStatus: 404 })
   if (response.status === 404) {
     return { succeeded: false, errorCode: 'TableNotFound' }
-  }
-
-  if (!response.ok) {
-    throw storageRequestError('Delete table', response)
   }
 
   return { succeeded: true }

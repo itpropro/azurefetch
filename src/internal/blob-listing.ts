@@ -1,11 +1,10 @@
 import { paginate } from './paging'
 import type { ListOptions } from './paging'
-import { storageRequestError } from './storage-request'
 import type { StorageTransport } from './storage-request'
 
 export interface NamePage {
   names: string[]
-  continuationToken: string
+  continuationToken?: string
 }
 
 // The Blob service returns at most 5,000 items per list request.
@@ -38,12 +37,9 @@ export function listNames(
       options.maxPageSize === undefined
         ? undefined
         : String(Math.min(options.maxPageSize, maxListPageSize))
-    const response = await transport.send('GET', url, {
+    const response = await transport.send(`${item} list`, 'GET', url, {
       query: { ...query, comp: 'list', maxresults, marker },
     })
-    if (!response.ok) {
-      throw storageRequestError(`${item} list`, response)
-    }
 
     const xml = await response.text()
     const continuationToken = nextMarkerPattern.exec(xml)?.[1]?.trim() ?? ''
@@ -55,7 +51,7 @@ export function listNames(
       .map((groups) => decodeName(groups?.['name'] ?? '', groups?.['encoded'] !== undefined))
 
     return {
-      page: { names, continuationToken },
+      names,
       continuationToken: continuationToken === '' ? undefined : continuationToken,
     }
   }, options.continuationToken)

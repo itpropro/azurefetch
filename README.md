@@ -275,6 +275,7 @@ start of the template. Interpolated `bigint` values use the OData Int64 format.
 
 - `getAuthorizationHeader(scope?)`
 - `getToken(scopes, options?)`, the `TokenCredential` shape of `@azure/core-auth`
+- `acquireTokenByClientCredential({ scopes })`, the application token method of `@azure/msal-node`
 
 If no credential is provided, it uses a `DefaultAzureCredential` for the configured authority host.
 
@@ -292,6 +293,42 @@ Requests using token credentials also require HTTPS. OAuth, managed identity, an
 the storage transport handle redirects manually. Key Vault and App Configuration
 requests default to manual redirects. Direct `AzureClient.fetch` calls use the
 redirect policy of the supplied request or request options.
+
+### MSAL Node client credentials
+
+For service principals, you can import `ConfidentialClientApplication` from
+`azurefetch` and keep the MSAL Node constructor and client-credentials call.
+You can also pass either implementation to Azurefetch clients.
+
+```ts
+import { ConfidentialClientApplication, KeyVaultSecretClient } from 'azurefetch'
+
+const app = new ConfidentialClientApplication({
+  auth: {
+    authority: 'https://login.microsoftonline.com/your-tenant-id',
+    clientId: 'your-application-id',
+    clientSecret: process.env.AZURE_CLIENT_SECRET,
+  },
+})
+
+const result = await app.acquireTokenByClientCredential({
+  scopes: ['https://vault.azure.net/.default'],
+})
+
+const vault = new KeyVaultSecretClient('https://my-vault.vault.azure.net', app)
+```
+
+Supply one `clientSecret`, `clientAssertion` (a string or async callback), or
+`clientCertificate` with a PEM private key, a hexadecimal `thumbprintSha256`
+and an optional PEM chain in `x5c`. Use a tenant-specific HTTPS authority.
+A request can select another tenant on the same origin. The application caches
+tokens in memory. A claims challenge or `skipCache: true` requests a fresh token.
+
+The wrapper covers bearer tokens for applications. It returns `accessToken`,
+`expiresOn`, `fromCache` and the other application result fields. It uses
+Azurefetch errors and retries. Use MSAL Node for interactive authentication,
+persistent cache plugins, authority discovery and other MSAL flows. Keep
+client secrets and private keys on the server.
 
 ### Default credential chain
 
@@ -369,6 +406,14 @@ const token = await getDeveloperAzureCredentialToken({
 ```
 
 Malformed CLI output and cancellation are terminal. Azure PowerShell is not attempted in either case.
+
+## Bundle size
+
+With code splitting, a browser bundle can defer the default credential chain
+until a request needs it. Supplying a credential avoids that download. Importing
+`DefaultAzureCredential` directly includes that chain in the initial bundle.
+Run `bun run check` to see the initial and total gzipped sizes for representative
+browser imports. The total includes any deferred chunks.
 
 ## Public entrypoint
 
