@@ -32,6 +32,95 @@ describe('Microsoft client contracts', () => {
     expectTypeOf<Msal.ConfidentialClientApplication>().toExtend<AzureClientCredential>()
   })
 
+  test.each([
+    { clientAssertion: '', clientSecret: 'fixture', field: 'client_secret' },
+    { clientAssertion: 'fixture', clientSecret: '', field: 'client_assertion' },
+  ])(
+    'ignores empty options when sending $field',
+    async ({ clientAssertion, clientSecret, field }) => {
+      const fetch = createFetchMock([
+        (_url, init) => {
+          const body = new URLSearchParams(getBodyString(init.body))
+          expect(body.get(field)).toBe('fixture')
+          expect(body.has(field === 'client_secret' ? 'client_assertion' : 'client_secret')).toBe(
+            false,
+          )
+          return jsonResponse({ access_token: 'application', expires_in: 3600 })
+        },
+      ])
+      vi.stubGlobal('fetch', fetch)
+      const app = new ConfidentialClientApplication({
+        auth: { ...auth, clientAssertion, clientSecret },
+      })
+      await app.acquireTokenByClientCredential({ scopes, clientAssertion: '' })
+      await expect(app.acquireTokenByClientCredential({ scopes })).resolves.toMatchObject({
+        fromCache: true,
+      })
+      expect(fetch).toHaveBeenCalledOnce()
+    },
+  )
+
+  test.each([
+    { clientSecret: '', clientAssertion: '' },
+    { clientSecret: 'fixture', clientAssertion: 'fixture' },
+  ])('still requires exactly one nonempty credential', (values) => {
+    expect(() => new ConfidentialClientApplication({ auth: { ...auth, ...values } })).toThrow(
+      'exactly one',
+    )
+  })
+
+  test('matches scope sets across order and case without changing the outgoing form', async () => {
+    const fetch = createFetchMock([
+      (_url, init) => {
+        expect(new URLSearchParams(getBodyString(init.body)).get('scope')).toBe('Read Write')
+        return jsonResponse({ access_token: 'application', expires_in: 3600 })
+      },
+    ])
+    vi.stubGlobal('fetch', fetch)
+    const app = new ConfidentialClientApplication({ auth })
+    await app.acquireTokenByClientCredential({ scopes: ['Read', 'Write'] })
+    await expect(
+      app.acquireTokenByClientCredential({ scopes: ['WRITE', 'read', 'read'] }),
+    ).resolves.toMatchObject({ fromCache: true })
+  })
+
+  test('evicts overlapping plain tokens while retaining client claims and FMI entries', async () => {
+    const fetch = createFetchMock(
+      ['base', 'other', 'claims', 'path', 'renewed'].map(
+        (token) => () => jsonResponse({ access_token: token, expires_in: 3600 }),
+      ),
+    )
+    vi.stubGlobal('fetch', fetch)
+    const app = new ConfidentialClientApplication({ auth })
+    const plain = { scopes: ['Read', 'Write'] }
+    const claims = {
+      scopes: ['write', 'List'],
+      claimsFromClient: '{"access_token":{"auth_time":null}}',
+    }
+    const path = { scopes: claims.scopes, fmiPath: 'fixture' }
+    await app.acquireTokenByClientCredential(plain)
+    await app.acquireTokenByClientCredential({ scopes })
+    await app.acquireTokenByClientCredential(claims)
+    await app.acquireTokenByClientCredential(path)
+    await expect(app.acquireTokenByClientCredential(plain)).resolves.toMatchObject({
+      accessToken: 'renewed',
+      fromCache: false,
+    })
+    await expect(app.acquireTokenByClientCredential(claims)).resolves.toMatchObject({
+      accessToken: 'claims',
+      fromCache: true,
+    })
+    await expect(app.acquireTokenByClientCredential(path)).resolves.toMatchObject({
+      accessToken: 'path',
+      fromCache: true,
+    })
+    await expect(app.acquireTokenByClientCredential({ scopes })).resolves.toMatchObject({
+      accessToken: 'other',
+      fromCache: true,
+    })
+    expect(fetch).toHaveBeenCalledTimes(5)
+  })
+
   test('uses the tenant endpoint and returns an application result with cache and refresh information', async () => {
     const calls: URLSearchParams[] = []
     const fetch = createFetchMock(

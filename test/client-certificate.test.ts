@@ -86,37 +86,43 @@ describe('client certificate assertions', () => {
     await expect(verifyAssertion(assertion, pem)).resolves.toBe(true)
   })
 
-  test('signs MSAL client credentials with a separate PEM key and SHA-256 thumbprint', async () => {
-    const certificate = new X509Certificate(pkcs8)
-    const privateKey = pkcs8.replaceAll(certificateBlocks, '')
-    const client = new ConfidentialClientApplication({
-      auth: {
-        clientId: 'app',
-        authority: 'https://login.microsoftonline.com/tenant',
-        clientCertificate: {
-          privateKey,
-          thumbprintSha256: certificate.fingerprint256.replaceAll(':', ''),
+  test.each([undefined, '', '  '])(
+    'omits a blank MSAL certificate chain (%o) when signing with a separate PEM key',
+    async (x5c) => {
+      const certificate = new X509Certificate(pkcs8)
+      const privateKey = pkcs8.replaceAll(certificateBlocks, '')
+      const client = new ConfidentialClientApplication({
+        auth: {
+          clientId: 'app',
+          authority: 'https://login.microsoftonline.com/tenant',
+          clientCertificate: {
+            privateKey,
+            x5c,
+            thumbprintSha256: certificate.fingerprint256.replaceAll(':', ''),
+          },
         },
-      },
-    })
-    let assertion = ''
-    vi.stubGlobal(
-      'fetch',
-      createFetchMock([
-        (_url, init) => {
-          assertion = new URLSearchParams(getBodyString(init.body)).get('client_assertion') ?? ''
-          return jsonResponse({ access_token: 'application', expires_in: 3600 })
-        },
-      ]),
-    )
-    await client.acquireTokenByClientCredential({
-      scopes: ['https://graph.microsoft.com/.default'],
-    })
-    expect(decodeAssertion(assertion).header['x5t#S256']).toBe(
-      createHash('sha256').update(certificate.raw).digest('base64url'),
-    )
-    await expect(verifyAssertion(assertion, pkcs8)).resolves.toBe(true)
-  })
+      })
+      let assertion = ''
+      vi.stubGlobal(
+        'fetch',
+        createFetchMock([
+          (_url, init) => {
+            assertion = new URLSearchParams(getBodyString(init.body)).get('client_assertion') ?? ''
+            return jsonResponse({ access_token: 'application', expires_in: 3600 })
+          },
+        ]),
+      )
+      await client.acquireTokenByClientCredential({
+        scopes: ['https://graph.microsoft.com/.default'],
+      })
+      const { header } = decodeAssertion(assertion)
+      expect(header).not.toHaveProperty('x5c')
+      expect(header['x5t#S256']).toBe(
+        createHash('sha256').update(certificate.raw).digest('base64url'),
+      )
+      await expect(verifyAssertion(assertion, pkcs8)).resolves.toBe(true)
+    },
+  )
 
   test('signs without process or Buffer on the global object', async () => {
     const runtime: { process?: unknown; Buffer?: unknown } = globalThis

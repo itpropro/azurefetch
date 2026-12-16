@@ -97,13 +97,12 @@ export class BlobBatchClient {
       headers: common,
       body: `${parts.join('\r\n')}\r\n--${boundary}--\r\n`,
     })
-    if (response.status !== 202) {
-      throw storageRequestError('Blob batch', response)
-    }
-
     const responseBoundary = boundaryPattern.exec(response.headers.get('content-type') ?? '')?.[1]
-    if (responseBoundary === undefined) {
-      throw new Error('Blob batch response is missing its multipart boundary')
+    if (response.status !== 202 || responseBoundary === undefined) {
+      await response.body?.cancel().catch(() => null)
+      throw response.status === 202
+        ? new Error('Blob batch response is missing its multipart boundary')
+        : storageRequestError('Blob batch', response)
     }
 
     const subResponses = parseSubResponses(await response.text(), responseBoundary, urls.length)
