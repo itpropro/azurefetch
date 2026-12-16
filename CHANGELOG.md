@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.1](https://github.com/itpropro/azurefetch/compare/v0.8.0...v0.8.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **azurefetch:** align MSAL credential options and release invalid batch responses ([320921e](https://github.com/itpropro/azurefetch/commit/320921ea8c100c176bf941928e26ff707326bde3))
+* **azurefetch:** align MSAL credential options and release invalid batch responses ([#87](https://github.com/itpropro/azurefetch/issues/87)) ([de30e71](https://github.com/itpropro/azurefetch/commit/de30e71e12cb46228e4621ea2bcb004a75ed8fbd))
+* **azurefetch:** reuse matching client tokens for narrower scope requests ([9d3f3d3](https://github.com/itpropro/azurefetch/commit/9d3f3d38411df58731948489ca95ff35f6d6034e))
+
 ## [0.8.0](https://github.com/itpropro/azurefetch/compare/v0.7.0...v0.8.0) (2026-12-15)
 
 
