@@ -7,6 +7,7 @@
 
 * **azurefetch:** add browser PKCE sign-in and claims challenge retries ([a9a1991](https://github.com/itpropro/azurefetch/commit/a9a1991e8b0168043806965b4345ba79b2e65067))
 * **azurefetch:** add browser PKCE sign-in and claims challenge retries ([#85](https://github.com/itpropro/azurefetch/issues/85)) ([3003761](https://github.com/itpropro/azurefetch/commit/30037611dc4ef6df8c5fc4f5ddf808ec9e06e99f))
+* **azurefetch:** `AzureClientCredential` now accepts MSAL applications. If you handle credentials directly, check `'getToken' in credential` before calling `getToken()`.
 * **azurefetch:** add MSAL client credentials and slim service imports ([#84](https://github.com/itpropro/azurefetch/issues/84)) ([c701e15](https://github.com/itpropro/azurefetch/commit/c701e15ab778f8b245fa825fb031b912b2452a84))
 * **core:** support MSAL client credentials and slim service imports ([40d8756](https://github.com/itpropro/azurefetch/commit/40d8756ce9dff2fd353a6f3178771c13ddde92b6))
 

@@ -468,6 +468,16 @@ describe('BlobBatchClient.deleteBlobs', () => {
     expect(body.match(/x-ms-delete-snapshots: include/gu)).toHaveLength(2)
   })
 
+  test.each([
+    { status: 200, error: 'Blob batch failed: 200' },
+    { status: 202, error: 'missing its multipart boundary' },
+  ])('releases an unusable $status batch response', async ({ status, error }) => {
+    const response = textResponse('unused', status)
+    const batch = anonymousClient(createFetchMock([() => response])).getBlobBatchClient()
+    await expect(batch.deleteBlobs([`${accountUrl}/container/a`])).rejects.toThrow(error)
+    expect(response.bodyUsed).toBe(true)
+  })
+
   test('signs the envelope and each blob path separately with Shared Key', async () => {
     const signatures = new Set<string>()
     const fetch = createFetchMock([
