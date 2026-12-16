@@ -1,6 +1,6 @@
 {
   "name": "azurefetch",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Minimal dependency-free Azure fetch utilities",
   "license": "MIT",
   "repository": {
