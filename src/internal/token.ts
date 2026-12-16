@@ -5,8 +5,13 @@ import { abortReason, waitForToken } from './token-wait'
 const refreshSkewMs = 300_000
 const failedRefreshCooldownMs = 30_000
 
+interface CachedToken extends AccessToken {
+  /** Scope spelling and order returned to MSAL callers on a cache hit. */
+  scopes?: string[]
+}
+
 interface TokenEntry {
-  cached?: AccessToken
+  cached?: CachedToken
   pending?: Acquisition
   callers: number
   started: number
@@ -16,12 +21,12 @@ interface TokenEntry {
 
 export type TokenCache = Map<string, TokenEntry>
 
-interface TokenResult {
-  token: AccessToken
+export interface TokenResult {
+  token: CachedToken
   fromCache: boolean
 }
 
-type LoadToken = (signal: AbortSignal, claims?: string) => Promise<AccessToken>
+type LoadToken = (signal: AbortSignal, claims?: string) => Promise<CachedToken>
 
 /** One token request that callers join; it is cancelled once every waiting caller has aborted. */
 class Acquisition {
@@ -83,8 +88,9 @@ export async function getCachedToken(
 
   const challenge = challengeClaims(claims)
   const force = skipCache === true || challenge !== undefined
-  if (!force && entry.cached !== undefined && isUsable(entry.cached, entry.retryAfterTimestamp)) {
-    return { token: entry.cached, fromCache: true }
+  const cached = force ? undefined : readCachedToken(entry)
+  if (cached !== undefined) {
+    return cached
   }
 
   let request = force ? undefined : entry.pending
@@ -122,7 +128,7 @@ function acquire(
   entry.started += 1
   const order = entry.started
   return new Acquisition(async (signal) => {
-    let token: AccessToken
+    let token: CachedToken
     try {
       token = await load(signal, claims)
       signal.throwIfAborted()
@@ -151,11 +157,19 @@ function acquire(
   })
 }
 
-function isUsable(token: AccessToken, retryAfterTimestamp: number): boolean {
+export function readCachedToken({
+  cached,
+  retryAfterTimestamp,
+}: TokenEntry): TokenResult | undefined {
   const now = Date.now()
-  return (
-    now < token.expiresOnTimestamp && (now < retryAfterTimestamp || !isDueForRefresh(token, now))
-  )
+  if (
+    cached !== undefined &&
+    now < cached.expiresOnTimestamp &&
+    (now < retryAfterTimestamp || !isDueForRefresh(cached, now))
+  ) {
+    return { token: cached, fromCache: true }
+  }
+  return undefined
 }
 
 export function isDueForRefresh(token: AccessToken, now: number): boolean {

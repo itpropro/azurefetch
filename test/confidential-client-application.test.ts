@@ -84,6 +84,85 @@ describe('Microsoft client contracts', () => {
     ).resolves.toMatchObject({ fromCache: true })
   })
 
+  test('reuses a wider grant for a subset and keeps the original scopes until a forced refresh', async () => {
+    const fetch = createFetchMock(
+      ['wide', 'forced', 'renewed'].map(
+        (token) => () => jsonResponse({ access_token: token, expires_in: 3600 }),
+      ),
+    )
+    vi.stubGlobal('fetch', fetch)
+    const app = new ConfidentialClientApplication({ auth })
+    const wide = { scopes: ['Read', 'Write'] }
+    const narrow = { scopes: ['read'] }
+    const first = await app.acquireTokenByClientCredential(wide)
+    first.scopes.length = 0
+    const hit = { accessToken: 'wide', fromCache: true, scopes: ['Read', 'Write'] }
+    await expect(app.acquireTokenByClientCredential(narrow)).resolves.toMatchObject(hit)
+    await expect(app.acquireTokenByClientCredential(wide)).resolves.toMatchObject(hit)
+    await expect(app.acquireTokenByClientCredential(narrow)).resolves.toMatchObject(hit)
+    await expect(
+      app.acquireTokenByClientCredential({ ...narrow, skipCache: true }),
+    ).resolves.toMatchObject({
+      accessToken: 'forced',
+      fromCache: false,
+      scopes: ['read'],
+    })
+    await expect(app.acquireTokenByClientCredential(wide)).resolves.toMatchObject({
+      accessToken: 'renewed',
+      fromCache: false,
+    })
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  test('keeps subset hits within their tenant, claims and FMI path and bypasses them on a challenge', async () => {
+    const fetch = createFetchMock(
+      ['wide', 'plain', 'other', 'claims', 'path', 'challenge'].map(
+        (token) => () => jsonResponse({ access_token: token, expires_in: 3600 }),
+      ),
+    )
+    vi.stubGlobal('fetch', fetch)
+    const app = new ConfidentialClientApplication({ auth })
+    const scoped = { scopes: ['read'], claimsFromClient: '{"a":1}', fmiPath: 'one' }
+    await app.acquireTokenByClientCredential({ ...scoped, scopes: ['read', 'write'] })
+    const separate = [
+      { scopes: ['read'] },
+      { ...scoped, authority: 'https://login.microsoftonline.com/other' },
+      { ...scoped, claimsFromClient: '{"a":2}' },
+      { ...scoped, fmiPath: 'two' },
+    ]
+    const results = await Promise.all(
+      separate.map(async (request) => await app.acquireTokenByClientCredential(request)),
+    )
+    expect(results.map((result) => result.fromCache)).toStrictEqual([false, false, false, false])
+    await expect(app.acquireTokenByClientCredential(scoped)).resolves.toMatchObject({
+      accessToken: 'wide',
+      fromCache: true,
+    })
+    await expect(
+      app.acquireTokenByClientCredential({ ...scoped, claims: '{"a":3}' }),
+    ).resolves.toMatchObject({ accessToken: 'challenge', fromCache: false })
+  })
+
+  test('refreshes a stale wider grant under the requested key only', async () => {
+    const fetch = createFetchMock([
+      () => jsonResponse({ access_token: 'stale', expires_in: 45 }),
+      () => jsonResponse({ access_token: 'narrow', expires_in: 3600 }),
+      () => jsonResponse({ access_token: 'new-wide', expires_in: 3600 }),
+    ])
+    vi.stubGlobal('fetch', fetch)
+    const app = new ConfidentialClientApplication({ auth })
+    const wide = { scopes: ['read', 'write'] }
+    await app.acquireTokenByClientCredential(wide)
+    await expect(app.acquireTokenByClientCredential({ scopes: ['read'] })).resolves.toMatchObject({
+      accessToken: 'narrow',
+      fromCache: false,
+    })
+    await expect(app.acquireTokenByClientCredential(wide)).resolves.toMatchObject({
+      accessToken: 'new-wide',
+      fromCache: false,
+    })
+  })
+
   test('evicts overlapping plain tokens while retaining client claims and FMI entries', async () => {
     const fetch = createFetchMock(
       ['base', 'other', 'claims', 'path', 'renewed'].map(

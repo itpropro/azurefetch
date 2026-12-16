@@ -6,8 +6,8 @@ import {
   tokenEndpoint,
 } from './internal/oauth'
 import { resolveRequiredScopes } from './internal/request-core'
-import { getCachedToken } from './internal/token'
-import type { TokenCache } from './internal/token'
+import { getCachedToken, readCachedToken } from './internal/token'
+import type { TokenCache, TokenResult } from './internal/token'
 import { requireTenantId } from './internal/token-options'
 import { sanitizeAuthorityHost } from './internal/url'
 
@@ -137,21 +137,24 @@ export class ConfidentialClientApplication implements IConfidentialClientApplica
     // MSAL compares scope sets case-insensitively. Keep the requested spelling on the wire.
     const cacheScopes = [...new Set(scopes.map((scope) => scope.toLowerCase()))]
     cacheScopes.sort()
-    const baseKey = `${tenantId} ${cacheScopes.join(' ')}`
     const fmiPath = nonEmpty(request.fmiPath)
     const clientKey = clientClaims === undefined ? undefined : request.claimsFromClient
-    const key =
+    const prefix =
       clientKey === undefined && fmiPath === undefined
-        ? baseKey
-        : JSON.stringify([baseKey, clientKey, fmiPath])
+        ? `${tenantId} `
+        : `${JSON.stringify([tenantId, clientKey, fmiPath])} `
+    const key = prefix + cacheScopes.join(' ')
     // A one-off assertion must not populate or reuse the configured credential's cache.
     const override = nonEmpty(request.clientAssertion)
     const cache: TokenCache = override === undefined ? this.#tokens : new Map()
-    const { token, fromCache } = await getCachedToken(
-      cache,
-      key,
-      { skipCache: request.skipCache === true || challenge !== undefined },
-      async (signal) => {
+    const skipCache = request.skipCache === true || challenge !== undefined
+    const wider =
+      !skipCache && override === undefined && this.#hasMultiScopeTokens && !cache.has(key)
+        ? this.#findWiderToken(prefix, cacheScopes)
+        : undefined
+    const { token, fromCache } =
+      wider ??
+      (await getCachedToken(cache, key, { skipCache }, async (signal) => {
         const url = tokenEndpoint(tenantId, authority.origin)
         const form: Record<string, string> = {
           client_id: clientId,
@@ -185,18 +188,18 @@ export class ConfidentialClientApplication implements IConfidentialClientApplica
         )
         const result = normalizeToken(payload)
         if (override === undefined) {
-          this.#evictPlainTokens(tenantId, cacheScopes, baseKey)
+          signal.throwIfAborted()
+          this.#evictPlainTokens(tenantId, cacheScopes)
         }
-        return result
-      },
-    )
+        return { ...result, scopes }
+      }))
 
     return {
       authority: `${authority.origin}/${tenantId}/`,
       // MSAL derives these fields from ID token claims. App-only tokens have none.
       uniqueId: '',
       tenantId: '',
-      scopes,
+      scopes: [...(token.scopes ?? scopes)],
       account: null,
       idToken: '',
       idTokenClaims: {},
@@ -212,10 +215,28 @@ export class ConfidentialClientApplication implements IConfidentialClientApplica
     }
   }
 
+  // Read only a fresh match. Refreshes always use the requested scopes and their own key.
+  #findWiderToken(prefix: string, scopes: string[]): TokenResult | undefined {
+    for (const [key, entry] of this.#tokens) {
+      if (!key.startsWith(prefix)) {
+        continue
+      }
+      const cachedScopes = key.slice(prefix.length).split(' ')
+      if (scopes.every((scope) => cachedScopes.includes(scope))) {
+        const match = readCachedToken(entry)
+        if (match !== undefined) {
+          return match
+        }
+      }
+    }
+    return undefined
+  }
+
   // MSAL replaces idle plain tokens with overlapping scopes. Claims and FMI entries stay isolated.
-  #evictPlainTokens(tenantId: string, scopes: string[], baseKey: string): void {
+  #evictPlainTokens(tenantId: string, scopes: string[]): void {
     // The usual single-resource grant needs only a direct lookup.
     if (!this.#hasMultiScopeTokens && scopes.length === 1) {
+      const baseKey = `${tenantId} ${scopes[0]}`
       if (this.#tokens.get(baseKey)?.callers === 0) {
         this.#tokens.delete(baseKey)
       }
