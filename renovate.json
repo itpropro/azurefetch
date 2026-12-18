@@ -1,0 +1,57 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "schedule:weekly",
+    "helpers:pinGitHubActionDigests",
+    ":semanticCommits"
+  ],
+  "semanticCommitScope": "deps",
+  "minimumReleaseAge": "7 days",
+  "packageRules": [
+    {
+      "matchManagers": ["bun"],
+      "rangeStrategy": "bump",
+      "semanticCommitType": "build"
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "bun dependencies"
+    },
+    {
+      "matchManagers": ["bun"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "workflow pins",
+      "semanticCommitType": "ci"
+    },
+    {
+      "matchDatasources": ["git-refs", "github-runners"],
+      "minimumReleaseAge": null
+    },
+    {
+      "matchUpdateTypes": ["pinDigest"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Open code standards updates separately on the next hosted run",
+      "matchPackageNames": ["@visorian/code-standards"],
+      "groupName": null,
+      "minimumReleaseAge": null,
+      "schedule": ["at any time"]
+    },
+    {
+      "description": "Keep the Bun version in package.json and GitHub Actions together",
+      "matchManagers": ["bun", "github-actions"],
+      "matchDepNames": ["bun"],
+      "groupName": "bun runtime"
+    }
+  ],
+  "vulnerabilityAlerts": {
+    "enabled": false
+  }
+}

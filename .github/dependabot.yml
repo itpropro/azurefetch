@@ -1,14 +1,25 @@
 version: 2
+# Hosted Renovate handles version updates. Keep Dependabot for security fixes.
 updates:
-  # Keeps the SHA-pinned actions current; JavaScript dependencies are upgraded with taze.
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: build(deps)
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ['*']
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      actions:
-        patterns: ['*']
+    open-pull-requests-limit: 0
     commit-message:
       prefix: ci(deps)
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ['*']
