@@ -1,0 +1,8 @@
+# Request review for changes to the implementation, its tests and the model.
+/src/ @itpropro
+/test/ @itpropro
+/package.json @itpropro
+/.github/ @itpropro
+/.threatmap*.toml @itpropro
+/docs/threat-model/ @itpropro
+/release-please-config.json @itpropro

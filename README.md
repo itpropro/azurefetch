@@ -508,6 +508,10 @@ browser imports. The total includes any deferred chunks.
 | `azurefetch/browser` | Browser-only MSAL client, Azure SDK token credential and HTTP client without the server credential chain                            |
 | `azurefetch`         | Main public API: fetch helpers, Blob, Table, Key Vault, App Configuration, shared credentials, and default Azure credential helpers |
 
+## Threat model
+
+I keep the [security decisions and their tests](docs/threat-model/README.md) with the code. If you change a boundary, please include the reason and the test that covers it in your pull request.
+
 ## License
 
 [MIT](LICENSE)
