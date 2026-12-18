@@ -34,7 +34,7 @@ I keep a decision in draft until someone other than the author has checked it. `
 
 Run `threatmap model --repo . --sync` after editing a decision. Commit the updated diagrams and index with it. Run `threatmap model --repo . --json` to see which reviews are still open.
 
-The Threatmap job lists draft decisions and review deadlines. On pull requests it uses the target branch’s model to identify affected decisions. A new required finding fails the job. A change to a mapped file can still need review when the job passes.
+The daily Threatmap report lists open decisions and deadlines. Model gaps are advisory while the decisions are in draft. On pull requests it uses the target branch’s model to identify affected decisions. A new required finding fails the job. A change to a mapped file can still need review when the job passes.
 
 <!-- threatmap:start -->
 

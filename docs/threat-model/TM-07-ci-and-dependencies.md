@@ -21,7 +21,7 @@ Zones: Pull requests, hosted runners, local Azurite, GitHub services, OpenSSF an
 | From                    | To               | Channel                          | Authority                                |
 | ----------------------- | ---------------- | -------------------------------- | ---------------------------------------- |
 | Pull request            | CI               | Actions checkout                 | Read-only contents                       |
-| Pull request            | Threatmap review | Git history and model            | Read-only contents and target policy     |
+| Pull request            | Threatmap review | Git history and model            | Read-only contents and target model      |
 | CI                      | Azurite          | Local Blob and Table requests    | Development account                      |
 | Coverage job            | GitHub Pages     | Coverage artifact and deployment | Deploy job with Pages and ID token write |
 | Scorecard               | GitHub           | SARIF artifact and code scanning | Security events write                    |
@@ -37,7 +37,7 @@ TM-07-C1: CI and title checks use read-only contents, disable persisted checkout
 
 TM-07-V1: Compare the workflow triggers, job permissions and secret references in `.github/workflows/`. Check that only the release job uses the release App key and that CI starts the pinned Azurite image. Check the coverage artifact path and Scorecard's SARIF and OpenSSF destinations.
 
-TM-07-V2: Check the Threatmap review on a pull request from this repository and one from a fork. Confirm read-only contents, a verified binary, target-branch policy and no package install, secret or pull request script execution. A successful run alone doesn't establish independent approval.
+TM-07-V2: Check the Threatmap review on a pull request from this repository and one from a fork. Confirm read-only contents, a verified binary, the target branch's model and no package install, secret or pull request script execution. A successful run alone doesn't establish independent approval.
 
 TM-07-T2: A grouped update could change a tool, action or dependency without the corresponding review.
 

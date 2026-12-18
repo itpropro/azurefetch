@@ -1,8 +1,17 @@
-# Request review for changes to the implementation, its tests and the model.
+# Review changes to the implementation, tests, build inputs and threat model.
 /src/ @itpropro
 /test/ @itpropro
-/package.json @itpropro
+/scripts/ @itpropro
+/docs/ @itpropro
+/README.md @itpropro
 /.github/ @itpropro
 /.threatmap*.toml @itpropro
-/docs/threat-model/ @itpropro
+/*.config.* @itpropro
+/package.json @itpropro
+/tsconfig.json @itpropro
+/renovate.json @itpropro
+/bun.lock @itpropro
+/lefthook.yml @itpropro
 /release-please-config.json @itpropro
+/.release-please-manifest.json @itpropro
+/SECURITY.md @itpropro
