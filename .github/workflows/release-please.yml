@@ -13,22 +13,11 @@ concurrency:
 
 jobs:
   release:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Mint release automation token
-        id: token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-issues: write
-          permission-metadata: read
-          permission-pull-requests: write
-
-      - name: Create release pull request or GitHub release
-        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
-        with:
-          token: ${{ steps.token.outputs.token }}
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
+    permissions: {}
+    uses: visorian/public-workflows/.github/workflows/release-please.yml@8643cd0f4c72942989291f19bb99ef5fbbb1b4e8 # main
+    with:
+      runner: ubuntu-24.04
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      create-release: true
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
