@@ -8,7 +8,7 @@ TM-06-R1: Keep the server credential chain out of `azurefetch/browser` and brows
 
 TM-06-R2: Only stage a package if its version matches the tag and `main` contains the tagged commit. Leave publication to an authorized npm maintainer.
 
-Context: Release Please proposes a version change on `main`. The publish workflow starts when a release is published or someone dispatches it for an existing tag.
+Context: The release workflow delegates version PRs and GitHub releases to a commit-pinned `visorian/public-workflows` job. Only this job receives the release App key. It creates a token scoped to this repository. The publish workflow starts when a release is published or someone dispatches it for an existing tag.
 
 Observed behavior: The package exports ES modules and declarations for `.` and `./browser`. The build job checks out the tag, runs tests and packs the result. A separate job stages it on npm with provenance. The local `stage:npm` script can also stage a supplied tarball with the caller's npm credentials.
 
